@@ -77,6 +77,14 @@ class SpiralWaypoint:
     def y_m(self) -> float:
         return self.y_cm / 100.0
 
+    @property
+    def center_x_m(self) -> float:
+        return self.center_x_cm / 100.0
+
+    @property
+    def center_y_m(self) -> float:
+        return self.center_y_cm / 100.0
+
 
 class BoundaryMonitor:
     """Virtual workspace boundary monitor accounting for robot footprint and camera offset."""

@@ -188,10 +188,11 @@ def render_hw5_report_plots(
         ax.fill([], [], facecolor=(0.20, 0.78, 0.48, 0.55), edgecolor="none", label="Covered Region")
         ax.fill([], [], facecolor=(0.95, 0.88, 0.88, 0.75), edgecolor="none", label="Uncovered Region")
 
-    # Planned square-spiral trajectory
+    # Planned square-spiral trajectory (robot geometric center is axis-aligned; camera swings 9.5 cm on turns)
     if planned_wps is not None and len(planned_wps) > 0:
+        px_col, py_col = (2, 3) if planned_wps.shape[1] >= 4 else (0, 1)
         ax.plot(
-            planned_wps[:, 0], planned_wps[:, 1],
+            planned_wps[:, px_col], planned_wps[:, py_col],
             color="#0284c7", linestyle="--", linewidth=1.6, alpha=0.85, zorder=5,
             label=f"Planned Square Spiral ({len(planned_wps)} WPs)",
         )

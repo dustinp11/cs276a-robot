@@ -67,16 +67,16 @@
     motion:
       speed_mps: 0.35
       max_forward_step_m: 0.50
-      turn_time_360_s: 3.6
-      turn_motor_power: 0.43
-      settle_time_s: 0.85
+      turn_time_360_s: 4.2
+      turn_motor_power: 0.38
+      settle_time_s: 1.2
       position_tolerance_m: 0.06
       heading_tolerance_deg: 7.0
       search_step_deg: 30.0
-      init_spin_step_deg: 40.0
+      init_spin_step_deg: 30.0
       init_spin_target_deg: 350.0
       max_init_spin_deg: 720.0
-      max_turn_pulse_deg: 60.0
+      max_turn_pulse_deg: 45.0
 
     # =========================================================================
     # Logging & Output

@@ -46,16 +46,16 @@ class MotionConfig:
     """HW4 safe-run calibrated motion and reliability thresholds."""
     speed_mps: float = 0.35
     max_forward_step_m: float = 0.50
-    turn_time_360_s: float = 3.6
-    turn_motor_power: float = 0.43
-    settle_time_s: float = 0.85
+    turn_time_360_s: float = 4.2
+    turn_motor_power: float = 0.38
+    settle_time_s: float = 1.2
     position_tolerance_m: float = 0.06
     heading_tolerance_rad: float = math.radians(7.0)
     search_step_deg: float = 30.0
-    init_spin_step_deg: float = 40.0
+    init_spin_step_deg: float = 30.0
     init_spin_target_deg: float = 350.0
     max_init_spin_deg: float = 720.0
-    max_turn_pulse_deg: float = 60.0
+    max_turn_pulse_deg: float = 45.0
     max_pose_age_s: float = 5.5
     max_pos_uncertainty_m: float = 0.35
     max_heading_uncertainty_rad: float = 0.35
@@ -410,9 +410,15 @@ class HW5BehaviorCoordinator:
             self._set_state(HW5State.COMPLETED, now_s, self.stop_reason)
             return MotionDirective("DONE", 0.0, self.state, self.stop_reason)
 
+        # Navigate using the robot's geometric center so turning around the wheel axle keeps
+        # desired headings strictly orthogonal to the square spiral (avoiding camera-offset tilt).
+        cam_off_m = self.coverage_cfg.camera_offset_from_center_cm / 100.0
+        rx_c = self.current_x_m - cam_off_m * math.cos(self.current_yaw_rad)
+        ry_c = self.current_y_m - cam_off_m * math.sin(self.current_yaw_rad)
+
         wp = self.waypoints[self.current_wp_idx]
-        dx = wp.x_m - self.current_x_m
-        dy = wp.y_m - self.current_y_m
+        dx = wp.center_x_m - rx_c
+        dy = wp.center_y_m - ry_c
         dist = math.hypot(dx, dy)
 
         target_tol = max(self.motion_cfg.position_tolerance_m, 0.07) if self.current_wp_idx < len(self.waypoints) - 1 else 0.05
@@ -421,12 +427,12 @@ class HW5BehaviorCoordinator:
         # HW4 past-waypoint projection check for intermediate waypoints
         if not has_arrived and 0 < self.current_wp_idx < len(self.waypoints) - 1:
             prev_wp = self.waypoints[self.current_wp_idx - 1]
-            seg_dx = wp.x_m - prev_wp.x_m
-            seg_dy = wp.y_m - prev_wp.y_m
+            seg_dx = wp.center_x_m - prev_wp.center_x_m
+            seg_dy = wp.center_y_m - prev_wp.center_y_m
             seg_len = math.hypot(seg_dx, seg_dy)
             if seg_len > 0.01:
-                rob_dx = self.current_x_m - prev_wp.x_m
-                rob_dy = self.current_y_m - prev_wp.y_m
+                rob_dx = rx_c - prev_wp.center_x_m
+                rob_dy = ry_c - prev_wp.center_y_m
                 proj = (rob_dx * seg_dx + rob_dy * seg_dy) / seg_len
                 perp = abs(rob_dx * seg_dy - rob_dy * seg_dx) / seg_len
                 if proj >= (seg_len - target_tol) and perp <= 0.20:
@@ -448,8 +454,8 @@ class HW5BehaviorCoordinator:
                 return MotionDirective("DONE", 0.0, self.state, self.stop_reason)
             self._set_state(HW5State.COVERAGE_ORIENT, now_s, f"Advancing to WP {self.current_wp_idx}")
             wp = self.waypoints[self.current_wp_idx]
-            dx = wp.x_m - self.current_x_m
-            dy = wp.y_m - self.current_y_m
+            dx = wp.center_x_m - rx_c
+            dy = wp.center_y_m - ry_c
             dist = math.hypot(dx, dy)
 
         # 4. Orient toward waypoint (with hysteresis so minor yaw jitter while driving doesn't ping-pong)
@@ -624,16 +630,16 @@ class HW5ControlNode(Node):
         self.declare_parameter("slam.max_pose_age_s", 5.5)
         self.declare_parameter("motion.speed_mps", 0.35)
         self.declare_parameter("motion.max_forward_step_m", 0.50)
-        self.declare_parameter("motion.turn_time_360_s", 3.6)
-        self.declare_parameter("motion.turn_motor_power", 0.43)
-        self.declare_parameter("motion.settle_time_s", 0.85)
+        self.declare_parameter("motion.turn_time_360_s", 4.2)
+        self.declare_parameter("motion.turn_motor_power", 0.38)
+        self.declare_parameter("motion.settle_time_s", 1.2)
         self.declare_parameter("motion.position_tolerance_m", 0.06)
         self.declare_parameter("motion.heading_tolerance_deg", 7.0)
         self.declare_parameter("motion.search_step_deg", 30.0)
-        self.declare_parameter("motion.init_spin_step_deg", 40.0)
+        self.declare_parameter("motion.init_spin_step_deg", 30.0)
         self.declare_parameter("motion.init_spin_target_deg", 350.0)
         self.declare_parameter("motion.max_init_spin_deg", 720.0)
-        self.declare_parameter("motion.max_turn_pulse_deg", 60.0)
+        self.declare_parameter("motion.max_turn_pulse_deg", 45.0)
         self.declare_parameter("output.output_dir", "hw5_results")
         self.declare_parameter("output.log_interval_s", 1.0)
 
