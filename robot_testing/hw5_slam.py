@@ -476,7 +476,7 @@ class HW5SlamNode(Node):
         self.declare_parameter("slam.motion_prediction_source", "cmd_vel")
         self.declare_parameter("slam.use_cmd_vel_fallback", True)
         self.declare_parameter("slam.surveyed_landmark_sigma_m", 0.05)
-        self.declare_parameter("slam.mahalanobis_gate_chi2", 35.0)
+        self.declare_parameter("slam.mahalanobis_gate_chi2", 13.82)
         self.declare_parameter("slam.vo_sigma_x_m", 0.03)
         self.declare_parameter("slam.vo_sigma_y_m", 0.03)
         self.declare_parameter("slam.vo_sigma_theta_rad", 0.04)
@@ -528,6 +528,8 @@ class HW5SlamNode(Node):
 
         self.lock = threading.Lock()
         self.last_cmd_time = time.monotonic()
+        self.last_cmd_v = 0.0
+        self.last_cmd_omega = 0.0
 
         self.tf_buffer = Buffer(node=self)
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -618,7 +620,11 @@ class HW5SlamNode(Node):
         with self.lock:
             dt = max(0.0, min(now - self.last_cmd_time, 0.15))
             self.last_cmd_time = now
-            self.engine.predict_cmd_vel(float(msg.linear.x), float(msg.angular.z), dt)
+            # Predict using the previously active velocity over the elapsed dt
+            if abs(self.last_cmd_v) > 1e-5 or abs(self.last_cmd_omega) > 1e-5:
+                self.engine.predict_cmd_vel(self.last_cmd_v, self.last_cmd_omega, dt)
+            self.last_cmd_v = float(msg.linear.x)
+            self.last_cmd_omega = float(msg.angular.z)
 
     def on_detections(self, msg: AprilTagDetectionArray):
         stamp = msg.header.stamp

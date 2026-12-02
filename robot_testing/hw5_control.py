@@ -46,7 +46,7 @@ class MotionConfig:
     """HW4 safe-run calibrated motion and reliability thresholds."""
     speed_mps: float = 0.28
     max_forward_step_m: float = 0.40
-    turn_time_360_s: float = 4.8
+    turn_time_360_s: float = 4.2
     turn_motor_power: float = 0.38
     settle_time_s: float = 1.2
     position_tolerance_m: float = 0.06
@@ -56,7 +56,7 @@ class MotionConfig:
     init_spin_target_deg: float = 350.0
     max_init_spin_deg: float = 720.0
     max_turn_pulse_deg: float = 45.0
-    max_pose_age_s: float = 3.5
+    max_pose_age_s: float = 5.5
     max_pos_uncertainty_m: float = 0.35
     max_heading_uncertainty_rad: float = 0.35
     min_landmarks_for_init: int = 2
@@ -167,6 +167,7 @@ class HW5BehaviorCoordinator:
         observed_landmarks: int,
         total_visual_updates: int,
         now_s: float,
+        update_visual_time: bool = True,
     ):
         self.current_x_m = float(x_m)
         self.current_y_m = float(y_m)
@@ -178,7 +179,8 @@ class HW5BehaviorCoordinator:
         self.observed_landmarks = int(observed_landmarks)
         if total_visual_updates > self.total_visual_updates:
             self.total_visual_updates = int(total_visual_updates)
-            self.last_visual_time_s = float(now_s)
+            if update_visual_time:
+                self.last_visual_time_s = float(now_s)
         if self.pose_initialized:
             self.tracker.mark_motion(self.current_x_m * 100.0, self.current_y_m * 100.0, self.current_yaw_rad, now_s)
 
@@ -363,10 +365,8 @@ class HW5BehaviorCoordinator:
         )
 
     def _step_plan_spiral(self, now_s: float) -> MotionDirective:
-        # Generate spiral centered at workspace center (starting near current pose)
-        self.waypoints = self.planner.generate(
-            start_camera_pose_cm=(self.start_cm[0], self.start_cm[1], 0.0)
-        )
+        # Generate spiral centered at configured workspace center (150, 150) cm
+        self.waypoints = self.planner.generate(start_camera_pose_cm=None)
         # Skip WP 0 (start anchor) if already close, just like HW4Navigator
         self.current_wp_idx = 1 if len(self.waypoints) > 1 else 0
         self.log_event(
@@ -415,7 +415,7 @@ class HW5BehaviorCoordinator:
         dy = wp.y_m - self.current_y_m
         dist = math.hypot(dx, dy)
 
-        target_tol = self.motion_cfg.position_tolerance_m if self.current_wp_idx < len(self.waypoints) - 1 else 0.05
+        target_tol = max(self.motion_cfg.position_tolerance_m, 0.07) if self.current_wp_idx < len(self.waypoints) - 1 else 0.05
         has_arrived = dist <= target_tol
 
         # HW4 past-waypoint projection check for intermediate waypoints
@@ -452,10 +452,15 @@ class HW5BehaviorCoordinator:
             dy = wp.y_m - self.current_y_m
             dist = math.hypot(dx, dy)
 
-        # 4. Orient toward waypoint (bounded 45 deg pulses from HW4 safe run)
+        # 4. Orient toward waypoint (with hysteresis so minor yaw jitter while driving doesn't ping-pong)
         desired_yaw = math.atan2(dy, dx)
         heading_err = wrap_angle(desired_yaw - self.current_yaw_rad)
-        if abs(heading_err) > self.motion_cfg.heading_tolerance_rad:
+        orient_threshold = (
+            max(self.motion_cfg.heading_tolerance_rad, math.radians(15.0))
+            if self.state == HW5State.COVERAGE_DRIVE
+            else self.motion_cfg.heading_tolerance_rad
+        )
+        if abs(heading_err) > orient_threshold:
             self.state = HW5State.COVERAGE_ORIENT
             turn_step = math.copysign(
                 min(abs(heading_err), math.radians(self.motion_cfg.max_turn_pulse_deg)),
@@ -613,10 +618,10 @@ class HW5ControlNode(Node):
         self.declare_parameter("slam.min_visual_updates_for_init", 3)
         self.declare_parameter("slam.max_pos_uncertainty_m", 0.35)
         self.declare_parameter("slam.max_heading_uncertainty_rad", 0.35)
-        self.declare_parameter("slam.max_pose_age_s", 3.5)
+        self.declare_parameter("slam.max_pose_age_s", 5.5)
         self.declare_parameter("motion.speed_mps", 0.28)
         self.declare_parameter("motion.max_forward_step_m", 0.40)
-        self.declare_parameter("motion.turn_time_360_s", 4.8)
+        self.declare_parameter("motion.turn_time_360_s", 4.2)
         self.declare_parameter("motion.turn_motor_power", 0.38)
         self.declare_parameter("motion.settle_time_s", 1.2)
         self.declare_parameter("motion.position_tolerance_m", 0.06)
@@ -715,6 +720,7 @@ class HW5ControlNode(Node):
                 observed_landmarks=int(data.get("observed_landmarks", 0)),
                 total_visual_updates=int(data.get("total_visual_updates", 0)),
                 now_s=now,
+                update_visual_time=False,
             )
 
     def stop_robot(self):
@@ -727,11 +733,11 @@ class HW5ControlNode(Node):
         direction = 1.0 if angle_rad > 0 else -1.0
         abs_angle = abs(angle_rad)
         if abs_angle < math.radians(25.0):
-            damping_scale = 0.85
+            damping_scale = 0.72
         elif abs_angle < math.radians(45.0):
-            damping_scale = 0.90
+            damping_scale = 0.82
         else:
-            damping_scale = 0.95
+            damping_scale = 0.90
 
         turn_rate = self.coordinator.motion_cfg.turn_rate_radps
         duration = (abs_angle * damping_scale) / turn_rate
@@ -744,12 +750,13 @@ class HW5ControlNode(Node):
             time.sleep(0.04)
 
         self.stop_robot()
-        stop_time = time.monotonic()
+        # Wait for camera stabilization BEFORE recording settled_time so we only accept post-settle frames
         time.sleep(self.coordinator.motion_cfg.settle_time_s)
-        wait_deadline = time.monotonic() + 1.2
+        settled_time = time.monotonic()
+        wait_deadline = settled_time + 1.2
         while time.monotonic() < wait_deadline and self.running and rclpy.ok():
             with self.lock:
-                if self.coordinator.last_visual_time_s >= stop_time:
+                if self.coordinator.last_visual_time_s >= settled_time:
                     break
             time.sleep(0.05)
 
@@ -769,12 +776,13 @@ class HW5ControlNode(Node):
             time.sleep(0.04)
 
         self.stop_robot()
-        stop_time = time.monotonic()
+        # Wait for camera stabilization BEFORE recording settled_time so we only accept post-settle frames
         time.sleep(self.coordinator.motion_cfg.settle_time_s)
-        wait_deadline = time.monotonic() + 1.2
+        settled_time = time.monotonic()
+        wait_deadline = settled_time + 1.2
         while time.monotonic() < wait_deadline and self.running and rclpy.ok():
             with self.lock:
-                if self.coordinator.last_visual_time_s >= stop_time:
+                if self.coordinator.last_visual_time_s >= settled_time:
                     break
             time.sleep(0.05)
 
@@ -785,13 +793,13 @@ class HW5ControlNode(Node):
             self.coordinator.recovery_attempts += 1
             self.coordinator.log_event(time.monotonic(), "RECOVERY_START", "Stopping to reacquire AprilTags")
 
-        stop_time = time.monotonic()
         time.sleep(self.coordinator.motion_cfg.settle_time_s)
-        wait_deadline = time.monotonic() + 1.5
+        settled_time = time.monotonic()
+        wait_deadline = settled_time + 1.5
         while time.monotonic() < wait_deadline and self.running and rclpy.ok():
             with self.lock:
                 ok, _ = self.coordinator.is_pose_reliable(time.monotonic())
-                if ok and self.coordinator.last_visual_time_s >= stop_time:
+                if ok and self.coordinator.last_visual_time_s >= settled_time:
                     self.coordinator.log_event(time.monotonic(), "RECOVERY_SUCCESS", "Reacquired without turning")
                     return True
             time.sleep(0.05)

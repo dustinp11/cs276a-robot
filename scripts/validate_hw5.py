@@ -114,7 +114,7 @@ def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path):
         motion_prediction_source="cmd_vel",
     )
     cov_cfg = CoverageConfig(completion_threshold_pct=90.0, stop_on_coverage_threshold=True)
-    mot_cfg = MotionConfig(max_pose_age_s=3.5)
+    mot_cfg = MotionConfig(max_pose_age_s=5.5)
     coord = HW5BehaviorCoordinator(cov_cfg, mot_cfg, start_cm=(150.0, 150.0))
 
     # True robot starts near center; if surveyed=true, test nonzero initial pose & heading offset

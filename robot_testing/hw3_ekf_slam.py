@@ -385,8 +385,14 @@ class EkfSlam:
         self.mu[1] += dy
         self.mu[2] = wrap_angle(self.mu[2] + dtheta)
 
+        v_scale = max(0.15, abs(v_mps) / 0.28) if abs(v_mps) > 1e-4 else 0.15
+        w_scale = max(0.15, abs(omega_radps) / 1.31) if abs(omega_radps) > 1e-4 else 0.15
         sigma_f, sigma_l, sigma_y = self.cmd_process_noise
-        q = np.diag([sigma_f ** 2 * dt_s, sigma_l ** 2 * dt_s, sigma_y ** 2 * dt_s])
+        q = np.diag([
+            (sigma_f * v_scale) ** 2 * dt_s,
+            (sigma_l * v_scale) ** 2 * dt_s,
+            (sigma_y * w_scale) ** 2 * dt_s,
+        ])
         q_full = np.zeros_like(self.P)
         q_full[:3, :3] = q
         self.P = fx @ self.P @ fx.T + q_full

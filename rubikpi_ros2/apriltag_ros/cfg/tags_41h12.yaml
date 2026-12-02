@@ -1,8 +1,9 @@
 /**:
     ros__parameters:
         image_transport: raw    # image format
-        family: Standard41h12   # tag family name for obstacle tags
-        size: 0.187             # obstacle tag physical edge size in meters (18.7 cm)
+        family: Standard41h12   # tag family name for obstacle/wall tags
+        # Standard41h12 uses the inner 5x5 black square (5/9 of outer 18.7 cm tag width = 0.1039 m)
+        size: 0.1039            # inner-border edge size in meters matching 18.7 cm printed tag
         max_hamming: 1          # maximum allowed hamming distance
 
         detector:
