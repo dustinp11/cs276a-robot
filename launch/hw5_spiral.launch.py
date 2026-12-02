@@ -43,7 +43,7 @@ def generate_launch_description():
     )
     turn_power_arg = DeclareLaunchArgument(
         "turn_motor_power",
-        default_value="0.38",
+        default_value="0.43",
         description="Calibrated motor power for in-place turns (0.0 to 0.5)",
     )
 

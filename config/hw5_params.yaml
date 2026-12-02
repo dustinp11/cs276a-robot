@@ -14,9 +14,9 @@
 
     robot:
       width_cm: 16.0
-      length_cm: 16.0
-      # Camera is at the middle of the top (front) edge: 8.0 cm ahead of center
-      camera_offset_from_center_cm: 8.0
+      length_cm: 19.0
+      # Camera is at the middle of the top (front) edge: 9.5 cm ahead of center
+      camera_offset_from_center_cm: 9.5
 
     # =========================================================================
     # HW5 Square-Spiral Coverage Planner & Grid
@@ -26,15 +26,16 @@
       overlap_cm: 4.0
       # Set spacing_cm > 0 to override (effective_width_cm - overlap_cm)
       spacing_cm: 0.0
-      # Extra clearance beyond robot geometric-center turn radius (11.31 cm)
-      boundary_buffer_cm: 4.0
+      # Extra clearance beyond robot geometric-center turn radius (12.42 cm)
+      # Includes +3 cm extra wall buffer (4.0 + 3.0 = 7.0 cm)
+      boundary_buffer_cm: 7.0
       # Whether to physically drive to configured center before 360 spin if off by > center_tolerance_m
       confirm_center_move: true
       center_tolerance_m: 0.20
 
     coverage:
       cell_size_cm: 5.0
-      completion_threshold_pct: 90.0
+      completion_threshold_pct: 84.0
       stop_on_coverage_threshold: true
 
     # =========================================================================
@@ -64,18 +65,18 @@
     # HW4 Safe-Run Motion & Control Parameters (Preserved)
     # =========================================================================
     motion:
-      speed_mps: 0.28
-      max_forward_step_m: 0.40
-      turn_time_360_s: 4.2
-      turn_motor_power: 0.38
-      settle_time_s: 1.2
+      speed_mps: 0.35
+      max_forward_step_m: 0.50
+      turn_time_360_s: 3.6
+      turn_motor_power: 0.43
+      settle_time_s: 0.85
       position_tolerance_m: 0.06
       heading_tolerance_deg: 7.0
       search_step_deg: 30.0
-      init_spin_step_deg: 30.0
+      init_spin_step_deg: 40.0
       init_spin_target_deg: 350.0
       max_init_spin_deg: 720.0
-      max_turn_pulse_deg: 45.0
+      max_turn_pulse_deg: 60.0
 
     # =========================================================================
     # Logging & Output

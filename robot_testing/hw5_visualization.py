@@ -83,7 +83,7 @@ def _load_slam_landmarks_csv(path: Path) -> List[dict]:
     return out
 
 
-def _footprint_corners(x_cm: float, y_cm: float, yaw_rad: float, w_cm: float = 16.0, l_cm: float = 16.0) -> List[Tuple[float, float]]:
+def _footprint_corners(x_cm: float, y_cm: float, yaw_rad: float, w_cm: float = 16.0, l_cm: float = 19.0) -> List[Tuple[float, float]]:
     c, s = math.cos(yaw_rad), math.sin(yaw_rad)
     hw = w_cm / 2.0
     local = [(0.0, hw), (0.0, -hw), (-l_cm, -hw), (-l_cm, hw)]
@@ -138,6 +138,21 @@ def render_hw5_report_plots(
             planned_wps = data["planned_waypoints"]
         if "coverage_history" in data:
             cov_hist = data["coverage_history"]
+    elif traj["x_cm"]:
+        # Reconstruct 2D coverage grid and planned spiral directly from CSV when NPZ wasn't saved
+        from robot_testing.hw5_coverage import CoverageConfig, CoverageTracker, SquareSpiralPlanner
+        cov_cfg = CoverageConfig()
+        tracker = CoverageTracker(cov_cfg)
+        for tx, ty, tyaw, tts in zip(traj["x_cm"], traj["y_cm"], traj["yaw_rad"], traj["timestamp_s"]):
+            tracker.mark_motion(tx, ty, tyaw, tts)
+        covered = tracker.covered
+        reachable_mask = tracker.reachable_mask
+        x_centers = tracker.x_centers
+        y_centers = tracker.y_centers
+        cell_size_cm = tracker.cell_size_cm
+        ws_w, ws_h = cov_cfg.workspace_width_cm, cov_cfg.workspace_height_cm
+        wps = SquareSpiralPlanner(cov_cfg).generate()
+        planned_wps = np.array([[w.x_cm, w.y_cm, w.center_x_cm, w.center_y_cm, w.heading_rad] for w in wps], dtype=float)
 
     # -------------------------------------------------------------------------
     # Figure 1: Workspace Coverage Map + Trajectory + Landmarks + Footprint
@@ -191,12 +206,12 @@ def render_hw5_report_plots(
         ax.scatter(traj["x_cm"][0], traj["y_cm"][0], s=110, color="#16a34a", edgecolors="black", zorder=9, label="Start")
         ax.scatter(traj["x_cm"][-1], traj["y_cm"][-1], s=120, marker="D", color="#9333ea", edgecolors="black", zorder=9, label="Final Pose")
 
-        # Robot footprint at final pose (16x16 cm, camera at front edge center)
+        # Robot footprint at final pose (16x19 cm, camera at front edge center)
         fx, fy, fyaw = traj["x_cm"][-1], traj["y_cm"][-1], traj["yaw_rad"][-1]
-        corners = _footprint_corners(fx, fy, fyaw, 16.0, 16.0)
+        corners = _footprint_corners(fx, fy, fyaw, 16.0, 19.0)
         ax.add_patch(patches.Polygon(
             corners, closed=True, linewidth=2.0, edgecolor="#b91c1c", facecolor="#fca5a5", alpha=0.65, zorder=10,
-            label="Robot Footprint (16x16 cm)",
+            label="Robot Footprint (16x19 cm)",
         ))
         ax.scatter(fx, fy, s=45, color="#991b1b", zorder=11, label="Camera Reference Point")
         ax.arrow(

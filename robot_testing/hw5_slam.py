@@ -90,7 +90,7 @@ class HW5SlamEngine:
         self,
         landmarks_config_path: Optional[str] = None,
         start_pose_cm: Tuple[float, float, float] = (150.0, 150.0, 0.0),
-        camera_offset_from_center_m: float = 0.08,
+        camera_offset_from_center_m: float = 0.095,
         motion_prediction_source: str = "cmd_vel",
         use_cmd_vel_fallback: bool = True,
         surveyed_landmark_sigma_m: float = 0.05,
@@ -472,7 +472,7 @@ class HW5SlamNode(Node):
         self.declare_parameter("workspace.start_x_cm", 150.0)
         self.declare_parameter("workspace.start_y_cm", 150.0)
         self.declare_parameter("workspace.start_yaw_deg", 0.0)
-        self.declare_parameter("robot.camera_offset_from_center_cm", 8.0)
+        self.declare_parameter("robot.camera_offset_from_center_cm", 9.5)
         self.declare_parameter("slam.motion_prediction_source", "cmd_vel")
         self.declare_parameter("slam.use_cmd_vel_fallback", True)
         self.declare_parameter("slam.surveyed_landmark_sigma_m", 0.05)

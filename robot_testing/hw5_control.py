@@ -44,18 +44,18 @@ class HW5State(Enum):
 @dataclass
 class MotionConfig:
     """HW4 safe-run calibrated motion and reliability thresholds."""
-    speed_mps: float = 0.28
-    max_forward_step_m: float = 0.40
-    turn_time_360_s: float = 4.2
-    turn_motor_power: float = 0.38
-    settle_time_s: float = 1.2
+    speed_mps: float = 0.35
+    max_forward_step_m: float = 0.50
+    turn_time_360_s: float = 3.6
+    turn_motor_power: float = 0.43
+    settle_time_s: float = 0.85
     position_tolerance_m: float = 0.06
     heading_tolerance_rad: float = math.radians(7.0)
     search_step_deg: float = 30.0
-    init_spin_step_deg: float = 30.0
+    init_spin_step_deg: float = 40.0
     init_spin_target_deg: float = 350.0
     max_init_spin_deg: float = 720.0
-    max_turn_pulse_deg: float = 45.0
+    max_turn_pulse_deg: float = 60.0
     max_pose_age_s: float = 5.5
     max_pos_uncertainty_m: float = 0.35
     max_heading_uncertainty_rad: float = 0.35
@@ -533,6 +533,7 @@ try:
     import rclpy
     from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Twist
     from nav_msgs.msg import Path as NavPath
+    from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
     from std_msgs.msg import ColorRGBA, String
     from visualization_msgs.msg import Marker, MarkerArray
@@ -540,6 +541,7 @@ try:
 except ImportError:
     HAS_ROS2 = False
     Node = object
+    ExternalShutdownException = Exception
     Point = PoseStamped = PoseWithCovarianceStamped = Twist = NavPath = ColorRGBA = String = Marker = MarkerArray = object
 
 
@@ -584,6 +586,7 @@ class HW5ControlNode(Node):
         self.lock = threading.Lock()
         self.running = True
         self._spiral_published = False
+        self._last_snapshot_s = 0.0
 
         self.record_timer = self.create_timer(log_interval_s, self.record_telemetry_tick)
         self.mission_thread = threading.Thread(target=self.run_mission, daemon=True)
@@ -603,34 +606,34 @@ class HW5ControlNode(Node):
         self.declare_parameter("workspace.start_x_cm", 150.0)
         self.declare_parameter("workspace.start_y_cm", 150.0)
         self.declare_parameter("robot.width_cm", 16.0)
-        self.declare_parameter("robot.length_cm", 16.0)
-        self.declare_parameter("robot.camera_offset_from_center_cm", 8.0)
+        self.declare_parameter("robot.length_cm", 19.0)
+        self.declare_parameter("robot.camera_offset_from_center_cm", 9.5)
         self.declare_parameter("spiral.effective_width_cm", 16.0)
         self.declare_parameter("spiral.overlap_cm", 4.0)
         self.declare_parameter("spiral.spacing_cm", 0.0)
-        self.declare_parameter("spiral.boundary_buffer_cm", 4.0)
+        self.declare_parameter("spiral.boundary_buffer_cm", 7.0)
         self.declare_parameter("spiral.confirm_center_move", True)
         self.declare_parameter("spiral.center_tolerance_m", 0.20)
         self.declare_parameter("coverage.cell_size_cm", 5.0)
-        self.declare_parameter("coverage.completion_threshold_pct", 90.0)
+        self.declare_parameter("coverage.completion_threshold_pct", 84.0)
         self.declare_parameter("coverage.stop_on_coverage_threshold", True)
         self.declare_parameter("slam.min_landmarks_for_init", 2)
         self.declare_parameter("slam.min_visual_updates_for_init", 3)
         self.declare_parameter("slam.max_pos_uncertainty_m", 0.35)
         self.declare_parameter("slam.max_heading_uncertainty_rad", 0.35)
         self.declare_parameter("slam.max_pose_age_s", 5.5)
-        self.declare_parameter("motion.speed_mps", 0.28)
-        self.declare_parameter("motion.max_forward_step_m", 0.40)
-        self.declare_parameter("motion.turn_time_360_s", 4.2)
-        self.declare_parameter("motion.turn_motor_power", 0.38)
-        self.declare_parameter("motion.settle_time_s", 1.2)
+        self.declare_parameter("motion.speed_mps", 0.35)
+        self.declare_parameter("motion.max_forward_step_m", 0.50)
+        self.declare_parameter("motion.turn_time_360_s", 3.6)
+        self.declare_parameter("motion.turn_motor_power", 0.43)
+        self.declare_parameter("motion.settle_time_s", 0.85)
         self.declare_parameter("motion.position_tolerance_m", 0.06)
         self.declare_parameter("motion.heading_tolerance_deg", 7.0)
         self.declare_parameter("motion.search_step_deg", 30.0)
-        self.declare_parameter("motion.init_spin_step_deg", 30.0)
+        self.declare_parameter("motion.init_spin_step_deg", 40.0)
         self.declare_parameter("motion.init_spin_target_deg", 350.0)
         self.declare_parameter("motion.max_init_spin_deg", 720.0)
-        self.declare_parameter("motion.max_turn_pulse_deg", 45.0)
+        self.declare_parameter("motion.max_turn_pulse_deg", 60.0)
         self.declare_parameter("output.output_dir", "hw5_results")
         self.declare_parameter("output.log_interval_s", 1.0)
 
@@ -907,6 +910,33 @@ class HW5ControlNode(Node):
         self.state_pub.publish(st_msg)
         self._publish_coverage_markers()
 
+        # Periodically persist coverage grid and summary so plots stay up to date even on Ctrl-C
+        if now_s - self._last_snapshot_s >= 10.0:
+            self._last_snapshot_s = now_s
+            self._save_grid_and_summary()
+
+    def _save_grid_and_summary(self):
+        try:
+            with self.lock:
+                c = self.coordinator
+                c.tracker.save_npz(str(self.output_dir / "hw5_coverage_grid.npz"), c.waypoints)
+                guarantee = CoverageGuaranteeAnalyzer.analyze(c.coverage_cfg, c.waypoints, c.tracker)
+                summary = {
+                    "final_state": c.state.value,
+                    "reason": c.stop_reason,
+                    "coverage_pct": round(c.tracker.coverage_percentage, 2),
+                    "reachable_coverage_pct": round(c.tracker.reachable_coverage_percentage, 2),
+                    "covered_cells": c.tracker.covered_cells,
+                    "total_cells": c.tracker.total_cells,
+                    "observed_landmarks": c.observed_landmarks,
+                    "recovery_attempts": c.recovery_attempts,
+                    "boundary_clamps": c.boundary_clamps,
+                    "guarantee_analysis": guarantee,
+                }
+                (self.output_dir / "hw5_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
     def _publish_planned_spiral(self, waypoints: List[SpiralWaypoint]):
         nav_path = NavPath()
         nav_path.header.frame_id = "map"
@@ -989,23 +1019,7 @@ class HW5ControlNode(Node):
 
     def save_final_results(self):
         self.record_telemetry_tick()
-        with self.lock:
-            c = self.coordinator
-            c.tracker.save_npz(str(self.output_dir / "hw5_coverage_grid.npz"), c.waypoints)
-            guarantee = CoverageGuaranteeAnalyzer.analyze(c.coverage_cfg, c.waypoints, c.tracker)
-            summary = {
-                "final_state": c.state.value,
-                "reason": c.stop_reason,
-                "coverage_pct": round(c.tracker.coverage_percentage, 2),
-                "reachable_coverage_pct": round(c.tracker.reachable_coverage_percentage, 2),
-                "covered_cells": c.tracker.covered_cells,
-                "total_cells": c.tracker.total_cells,
-                "observed_landmarks": c.observed_landmarks,
-                "recovery_attempts": c.recovery_attempts,
-                "boundary_clamps": c.boundary_clamps,
-                "guarantee_analysis": guarantee,
-            }
-            (self.output_dir / "hw5_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        self._save_grid_and_summary()
 
         try:
             from robot_testing.hw5_visualization import render_hw5_report_plots
@@ -1015,6 +1029,24 @@ class HW5ControlNode(Node):
             )
             self.get_logger().info(f"Saved HW5 results and plots in {self.output_dir}/")
         except Exception as e:
+            # Fallback to workspace .venv if system ROS python lacks matplotlib
+            venv_py = Path(__file__).resolve().parent.parent / ".venv/bin/python"
+            if venv_py.exists():
+                import subprocess
+                try:
+                    subprocess.run(
+                        [
+                            str(venv_py), "-m", "robot_testing.hw5_visualization",
+                            "--output-dir", str(self.output_dir),
+                            "--landmarks-config", self.landmarks_file,
+                        ],
+                        check=True,
+                        timeout=20,
+                    )
+                    self.get_logger().info(f"Saved HW5 plots via .venv in {self.output_dir}/")
+                    return
+                except Exception:
+                    pass
             self.get_logger().warn(f"Failed to render final plots automatically: {e}")
 
 
@@ -1023,15 +1055,24 @@ def main(args=None):
     node = HW5ControlNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
-        node.get_logger().info("HW5 navigation interrupted by user.")
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
     finally:
         node.running = False
-        node.stop_robot()
+        try:
+            node.stop_robot()
+        except Exception:
+            pass
         node.save_final_results()
-        node.destroy_node()
+        try:
+            node.destroy_node()
+        except Exception:
+            pass
         if rclpy.ok():
-            rclpy.shutdown()
+            try:
+                rclpy.shutdown()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

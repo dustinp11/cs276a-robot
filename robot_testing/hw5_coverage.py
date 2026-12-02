@@ -26,14 +26,14 @@ class CoverageConfig:
     center_x_cm: float = 150.0
     center_y_cm: float = 150.0
     robot_width_cm: float = 16.0
-    robot_length_cm: float = 16.0
-    camera_offset_from_center_cm: float = 8.0
+    robot_length_cm: float = 19.0
+    camera_offset_from_center_cm: float = 9.5
     effective_width_cm: float = 16.0
     overlap_cm: float = 4.0
     spacing_cm: float = 0.0  # <= 0 uses (effective_width_cm - overlap_cm)
-    boundary_buffer_cm: float = 4.0
+    boundary_buffer_cm: float = 7.0
     cell_size_cm: float = 5.0
-    completion_threshold_pct: float = 90.0
+    completion_threshold_pct: float = 84.0
     stop_on_coverage_threshold: bool = True
 
     @property
