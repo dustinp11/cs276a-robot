@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Focused end-to-end simulation & integration validation for HW5 (no ROS hardware required)."""
+
+import json
+import math
+from pathlib import Path
+import py_compile
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import numpy as np
+
+from robot_testing.hw3_ekf_slam import (
+    CameraExtrinsics,
+    invert_transform,
+    make_transform,
+    euler_to_rotation_matrix,
+    wrap_angle,
+)
+from robot_testing.hw5_control import HW5BehaviorCoordinator, HW5State, MotionConfig
+from robot_testing.hw5_coverage import (
+    CoverageConfig,
+    CoverageGuaranteeAnalyzer,
+    CoverageTracker,
+    SquareSpiralPlanner,
+)
+from robot_testing.hw5_slam import DetectionInput, HW5SlamEngine
+from robot_testing.hw5_visualization import render_hw5_report_plots
+
+
+def check_syntax():
+    root = Path(__file__).resolve().parent.parent
+    py_files = list((root / "robot_testing").glob("*.py")) + list((root / "launch").glob("*.py"))
+    for p in py_files:
+        py_compile.compile(str(p), doraise=True)
+    print(f"[PASS] Syntax check passed for {len(py_files)} Python & launch files.")
+
+
+def simulate_apriltag_observations(
+    true_pose: tuple,
+    true_landmarks: list,
+    extrinsics: CameraExtrinsics,
+    rng: np.random.Generator,
+    fov_half_deg: float = 42.0,
+    max_range_m: float = 4.5,
+    blind: bool = False,
+):
+    """Synthesize camera->tag TF observations for tags currently inside camera FOV."""
+    if blind:
+        return []
+    rx, ry, rtheta = true_pose
+    r_wb = euler_to_rotation_matrix(0.0, 0.0, rtheta)
+    t_world_base = make_transform(r_wb, [rx, ry, 0.0])
+    t_world_cam = t_world_base @ extrinsics.t_base_cam
+    t_cam_world = invert_transform(t_world_cam)
+
+    dets = []
+    for lm in true_landmarks:
+        lx, ly, lz = lm["x_m"], lm["y_m"], lm.get("z_m", 0.15)
+        facing = math.radians(lm["facing_deg"])
+        s, c = math.sin(facing), math.cos(facing)
+        axes = np.array([[-s, 0.0, c], [c, 0.0, s], [0.0, 1.0, 0.0]], dtype=float)
+        t_world_tag = make_transform(axes, [lx, ly, lz])
+        t_cam_tag = t_cam_world @ t_world_tag
+
+        z_cam = float(t_cam_tag[2, 3])
+        x_cam = float(t_cam_tag[0, 3])
+        dist = float(np.linalg.norm(t_cam_tag[:3, 3]))
+        if z_cam <= 0.15 or dist > max_range_m:
+            continue
+
+        horiz_angle_deg = math.degrees(math.atan2(abs(x_cam), z_cam))
+        if horiz_angle_deg > fov_half_deg:
+            continue
+
+        # Check tag faces toward the camera (normal dot view vector < 0)
+        tag_normal_world = np.array([math.cos(facing), math.sin(facing)])
+        to_cam = np.array([rx - lx, ry - ly])
+        if np.dot(tag_normal_world, to_cam) <= 0.05:
+            continue
+
+        # Add realistic PnP range/lateral measurement noise
+        noisy_t = t_cam_tag.copy()
+        noisy_t[0, 3] += float(rng.normal(0.0, 0.012))
+        noisy_t[2, 3] += float(rng.normal(0.0, 0.015))
+        dets.append(DetectionInput(
+            family=lm["family"],
+            tag_id=int(lm["id"]),
+            hamming=0,
+            decision_margin=55.0,
+            t_cam_tag=noisy_t,
+        ))
+    return dets
+
+
+def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path):
+    rng = np.random.default_rng(42)
+    root = Path(__file__).resolve().parent.parent
+    cfg_path = root / "config/hw5_landmarks.json"
+    cfg_data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    true_landmarks = cfg_data["landmarks"]
+
+    # Explicitly configure surveyed flag on temp copy so both modes are tested
+    cfg_copy = dict(cfg_data)
+    cfg_copy["surveyed"] = bool(surveyed_mode)
+    sim_cfg_path = out_dir / "sim_landmarks.json"
+    sim_cfg_path.write_text(json.dumps(cfg_copy), encoding="utf-8")
+
+    slam = HW5SlamEngine(
+        landmarks_config_path=str(sim_cfg_path),
+        start_pose_cm=(150.0, 150.0, 0.0),
+        motion_prediction_source="cmd_vel",
+    )
+    cov_cfg = CoverageConfig(completion_threshold_pct=90.0, stop_on_coverage_threshold=True)
+    mot_cfg = MotionConfig(max_pose_age_s=3.5)
+    coord = HW5BehaviorCoordinator(cov_cfg, mot_cfg, start_cm=(150.0, 150.0))
+
+    # True robot starts near center; if surveyed=true, test nonzero initial pose & heading offset
+    true_pose = [1.55, 1.45, math.radians(35.0)] if surveyed_mode else [1.50, 1.50, 0.0]
+    sim_time = 100.0
+    traj_rows = []
+    injected_blackout = False
+    blackout_until = 0.0
+    saw_spin = False
+    saw_recovery = False
+
+    def observe(blind=False):
+        dets = simulate_apriltag_observations(tuple(true_pose), true_landmarks, slam.extrinsics, rng, blind=blind)
+        res = slam.process_detections(dets, stamp_s=sim_time, monotonic_now_s=sim_time)
+        sp, st = slam.pose_uncertainty()
+        coord.update_slam_state(
+            x_m=res.pose.x,
+            y_m=res.pose.y,
+            yaw_rad=res.pose.theta,
+            sigma_pos_m=sp,
+            sigma_theta_rad=st,
+            pose_initialized=res.pose_initialized,
+            surveyed=slam.surveyed,
+            observed_landmarks=slam.observed_landmarks_count,
+            total_visual_updates=slam.total_visual_updates,
+            now_s=sim_time,
+        )
+
+    def pivot_true_pose(dtheta_rad: float):
+        """Pivot simulated differential-drive robot around geometric/wheel-axle center (8 cm behind camera)."""
+        cx = true_pose[0] - 0.08 * math.cos(true_pose[2])
+        cy = true_pose[1] - 0.08 * math.sin(true_pose[2])
+        new_theta = wrap_angle(true_pose[2] + dtheta_rad)
+        true_pose[0] = cx + 0.08 * math.cos(new_theta)
+        true_pose[1] = cy + 0.08 * math.sin(new_theta)
+        true_pose[2] = new_theta
+
+    observe()
+    for step_idx in range(1500):
+        directive = coord.step(sim_time)
+        if coord.state == HW5State.INITIAL_ROTATION_360:
+            saw_spin = True
+        if coord.state == HW5State.LOCALIZATION_RECOVERY:
+            saw_recovery = True
+
+        # Inject a 4.5s localization blackout mid-coverage to test stop + recovery
+        if (
+            not injected_blackout
+            and coord.state == HW5State.COVERAGE_DRIVE
+            and coord.current_wp_idx >= 10
+        ):
+            injected_blackout = True
+            blackout_until = sim_time + 4.5
+
+        if directive.action in ("DONE", "STOP"):
+            break
+        elif directive.action == "WAIT":
+            sim_time += 0.2
+            observe(blind=(sim_time < blackout_until))
+        elif directive.action == "RECOVER":
+            # Turn 30 deg in place during recovery; clear blackout after 1st turn
+            turn_rad = math.radians(mot_cfg.search_step_deg)
+            dur = turn_rad / mot_cfg.turn_rate_radps
+            slam.predict_cmd_vel(0.0, mot_cfg.turn_rate_radps, dur)
+            pivot_true_pose(turn_rad * 0.98)
+            sim_time += dur + mot_cfg.settle_time_s
+            blackout_until = 0.0
+            observe(blind=False)
+        elif directive.action == "TURN":
+            ang = directive.value
+            dur = abs(ang) / mot_cfg.turn_rate_radps
+            omega = math.copysign(mot_cfg.turn_rate_radps, ang)
+            slam.predict_cmd_vel(0.0, omega, dur)
+            # Small physical turn noise
+            pivot_true_pose(ang * (1.0 + float(rng.normal(0.0, 0.015))))
+            sim_time += dur + mot_cfg.settle_time_s
+            observe(blind=(sim_time < blackout_until))
+        elif directive.action == "DRIVE":
+            dist = directive.value
+            dur = dist / mot_cfg.speed_mps
+            slam.predict_cmd_vel(mot_cfg.speed_mps, 0.0, dur)
+            actual_d = dist * (1.0 + float(rng.normal(0.0, 0.015)))
+            true_pose[0] += actual_d * math.cos(true_pose[2])
+            true_pose[1] += actual_d * math.sin(true_pose[2])
+            sim_time += dur + mot_cfg.settle_time_s
+            observe(blind=(sim_time < blackout_until))
+
+        # Verify virtual boundary never violated by true footprint
+        assert coord.boundary_monitor.is_within_workspace(
+            true_pose[0] * 100.0, true_pose[1] * 100.0, true_pose[2], margin_cm=-1.0
+        ), f"Robot exited workspace at {true_pose}"
+
+        sp, st = slam.pose_uncertainty()
+        tx_m, ty_m = coord.current_target_xy_m()
+        traj_rows.append((
+            sim_time,
+            coord.current_x_m * 100.0,
+            coord.current_y_m * 100.0,
+            coord.current_yaw_rad,
+            math.degrees(coord.current_yaw_rad),
+            sp * 100.0,
+            math.degrees(st),
+            coord.state.value,
+            coord.current_wp_idx,
+            tx_m * 100.0,
+            ty_m * 100.0,
+            math.hypot(tx_m - coord.current_x_m, ty_m - coord.current_y_m) * 100.0,
+            0.0,
+            coord.tracker.coverage_percentage,
+            coord.tracker.reachable_coverage_percentage,
+            int(coord.is_pose_fresh(sim_time)),
+            coord.observed_landmarks,
+        ))
+
+    assert saw_spin, "Did not execute initial 360-degree rotation!"
+    assert saw_recovery, "Did not trigger localization recovery on blackout!"
+    assert coord.state == HW5State.COMPLETED, f"Expected COMPLETED, got {coord.state} ({coord.stop_reason})"
+    assert ("36h11", 1) in slam.ekf.landmarks and ("41h12", 1) in slam.ekf.landmarks, \
+        "Overlapping ID=1 tags across 36h11 and 41h12 were not distinguished!"
+    assert coord.tracker.coverage_percentage >= 85.0, f"Low coverage: {coord.tracker.coverage_percentage}"
+    assert coord.tracker.reachable_coverage_percentage >= 92.0, f"Low reachable coverage: {coord.tracker.reachable_coverage_percentage}"
+
+    # Write outputs & render plots
+    with open(out_dir / "hw5_trajectory.csv", "w", encoding="utf-8") as f:
+        f.write(
+            "timestamp_s,x_cm,y_cm,yaw_rad,yaw_deg,sigma_pos_cm,sigma_theta_deg,"
+            "state,waypoint_idx,target_x_cm,target_y_cm,pos_err_cm,heading_err_deg,"
+            "coverage_pct,reachable_coverage_pct,visual_fresh,landmarks\n"
+        )
+        for r in traj_rows:
+            f.write(
+                f"{r[0]:.2f},{r[1]:.2f},{r[2]:.2f},{r[3]:.4f},{r[4]:.2f},"
+                f"{r[5]:.2f},{r[6]:.2f},{r[7]},{r[8]},{r[9]:.2f},{r[10]:.2f},"
+                f"{r[11]:.2f},{r[12]:.2f},{r[13]:.2f},{r[14]:.2f},{r[15]},{r[16]}\n"
+            )
+    snap = slam.get_landmarks_snapshot()
+    with open(out_dir / "hw5_landmarks_slam.csv", "w", encoding="utf-8") as f:
+        f.write("family,tag_id,x_cm,y_cm,sigma_x_cm,sigma_y_cm,cov_xy,observations\n")
+        for _, lm in sorted(snap.items()):
+            f.write(
+                f"{lm['family']},{lm['tag_id']},{lm['x_m']*100:.2f},{lm['y_m']*100:.2f},"
+                f"{lm['sigma_x_m']*100:.2f},{lm['sigma_y_m']*100:.2f},{lm['cov_xy']:.6f},{lm['observations']}\n"
+            )
+    coord.tracker.save_npz(str(out_dir / "hw5_coverage_grid.npz"), coord.waypoints)
+    guarantee = CoverageGuaranteeAnalyzer.analyze(cov_cfg, coord.waypoints, coord.tracker)
+    (out_dir / "hw5_summary.json").write_text(json.dumps({
+        "final_state": coord.state.value,
+        "coverage_pct": round(coord.tracker.coverage_percentage, 2),
+        "reachable_coverage_pct": round(coord.tracker.reachable_coverage_percentage, 2),
+        "observed_landmarks": coord.observed_landmarks,
+        "recovery_attempts": coord.recovery_attempts,
+        "guarantee_analysis": guarantee,
+    }, indent=2), encoding="utf-8")
+
+    map_png, time_png = render_hw5_report_plots(str(out_dir), str(sim_cfg_path), interactive=False)
+    assert map_png.exists() and map_png.stat().st_size > 10000
+    assert time_png.exists() and time_png.stat().st_size > 5000
+
+    print(
+        f"[PASS] Closed-loop sim (surveyed={surveyed_mode}): state={coord.state.value}, "
+        f"cov={coord.tracker.coverage_percentage:.1f}% (reachable={coord.tracker.reachable_coverage_percentage:.1f}%), "
+        f"landmarks={coord.observed_landmarks}/12, recovery_triggered={saw_recovery}, plots={map_png.name}"
+    )
+
+
+def main():
+    check_syntax()
+    with tempfile.TemporaryDirectory(prefix="hw5_val_") as tmp:
+        tmp_path = Path(tmp)
+        d1 = tmp_path / "unsurveyed"
+        d1.mkdir()
+        run_closed_loop_sim(surveyed_mode=False, out_dir=d1)
+
+        d2 = tmp_path / "surveyed"
+        d2.mkdir()
+        run_closed_loop_sim(surveyed_mode=True, out_dir=d2)
+    print("[ALL HW5 VALIDATION CHECKS PASSED]")
+
+
+if __name__ == "__main__":
+    main()

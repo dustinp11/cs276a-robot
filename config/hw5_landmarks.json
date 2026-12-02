@@ -1,0 +1,171 @@
+{
+  "_comment": "HW5 Surveyed AprilTag Landmark & Workspace Map (300 cm x 300 cm).",
+  "surveyed": true,
+  "map_frame": "map",
+  "camera_frame": "camera_frame",
+  "workspace_cm": {
+    "x_min": 0.0,
+    "x_max": 300.0,
+    "y_min": 0.0,
+    "y_max": 300.0,
+    "width_cm": 300.0,
+    "height_cm": 300.0,
+    "center_cm": [150.0, 150.0]
+  },
+  "initial_robot_pose_cm": {
+    "x_cm": 150.0,
+    "y_cm": 150.0,
+    "yaw_deg": 0.0
+  },
+  "camera_mount": {
+    "x_m": 0.0,
+    "y_m": 0.0,
+    "z_m": 0.2,
+    "roll_deg": 0.0,
+    "pitch_deg": 0.0,
+    "yaw_deg": 0.0
+  },
+  "quality": {
+    "min_decision_margin": 10.0,
+    "max_hamming": 1,
+    "max_tag_distance_m": 6.0,
+    "max_height_error_m": 0.60,
+    "max_tilt_deg": 45.0,
+    "max_disagreement_m": 0.50,
+    "max_disagreement_deg": 35.0
+  },
+  "landmarks": [
+    {
+      "id": 9,
+      "family": "36h11",
+      "frame": "tag36h11:9",
+      "x_m": 0.61,
+      "y_m": 0.0,
+      "z_m": 0.15,
+      "facing_deg": 90.0,
+      "size_m": 0.172,
+      "location": "bottom_wall_left"
+    },
+    {
+      "id": 1,
+      "family": "41h12",
+      "frame": "tagStandard41h12:1",
+      "x_m": 1.40,
+      "y_m": 0.0,
+      "z_m": 0.15,
+      "facing_deg": 90.0,
+      "size_m": 0.187,
+      "location": "bottom_wall_center"
+    },
+    {
+      "id": 5,
+      "family": "36h11",
+      "frame": "tag36h11:5",
+      "x_m": 2.21,
+      "y_m": 0.0,
+      "z_m": 0.15,
+      "facing_deg": 90.0,
+      "size_m": 0.172,
+      "location": "bottom_wall_right"
+    },
+    {
+      "id": 0,
+      "family": "36h11",
+      "frame": "tag36h11:0",
+      "x_m": 3.00,
+      "y_m": 0.96,
+      "z_m": 0.15,
+      "facing_deg": 180.0,
+      "size_m": 0.172,
+      "location": "right_wall_bottom"
+    },
+    {
+      "id": 3,
+      "family": "41h12",
+      "frame": "tagStandard41h12:3",
+      "x_m": 3.00,
+      "y_m": 1.62,
+      "z_m": 0.15,
+      "facing_deg": 180.0,
+      "size_m": 0.187,
+      "location": "right_wall_center"
+    },
+    {
+      "id": 7,
+      "family": "36h11",
+      "frame": "tag36h11:7",
+      "x_m": 3.00,
+      "y_m": 2.40,
+      "z_m": 0.15,
+      "facing_deg": 180.0,
+      "size_m": 0.172,
+      "location": "right_wall_top"
+    },
+    {
+      "id": 1,
+      "family": "36h11",
+      "frame": "tag36h11:1",
+      "x_m": 2.05,
+      "y_m": 3.00,
+      "z_m": 0.15,
+      "facing_deg": 270.0,
+      "size_m": 0.172,
+      "location": "top_wall_right"
+    },
+    {
+      "id": 2,
+      "family": "41h12",
+      "frame": "tagStandard41h12:2",
+      "x_m": 1.43,
+      "y_m": 3.00,
+      "z_m": 0.15,
+      "facing_deg": 270.0,
+      "size_m": 0.187,
+      "location": "top_wall_center"
+    },
+    {
+      "id": 3,
+      "family": "36h11",
+      "frame": "tag36h11:3",
+      "x_m": 0.75,
+      "y_m": 3.00,
+      "z_m": 0.15,
+      "facing_deg": 270.0,
+      "size_m": 0.172,
+      "location": "top_wall_left"
+    },
+    {
+      "id": 4,
+      "family": "36h11",
+      "frame": "tag36h11:4",
+      "x_m": 0.0,
+      "y_m": 2.30,
+      "z_m": 0.15,
+      "facing_deg": 0.0,
+      "size_m": 0.172,
+      "location": "left_wall_top"
+    },
+    {
+      "id": 4,
+      "family": "41h12",
+      "frame": "tagStandard41h12:4",
+      "x_m": 0.0,
+      "y_m": 1.43,
+      "z_m": 0.15,
+      "facing_deg": 0.0,
+      "size_m": 0.187,
+      "location": "left_wall_center"
+    },
+    {
+      "id": 8,
+      "family": "36h11",
+      "frame": "tag36h11:8",
+      "x_m": 0.0,
+      "y_m": 0.56,
+      "z_m": 0.15,
+      "facing_deg": 0.0,
+      "size_m": 0.172,
+      "location": "left_wall_bottom"
+    }
+  ]
+}

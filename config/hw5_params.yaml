@@ -1,0 +1,85 @@
+/**:
+  ros__parameters:
+    # =========================================================================
+    # HW5 Workspace & Robot Physical Geometry (centimeters)
+    # =========================================================================
+    workspace:
+      width_cm: 300.0
+      height_cm: 300.0
+      center_x_cm: 150.0
+      center_y_cm: 150.0
+      start_x_cm: 150.0
+      start_y_cm: 150.0
+      start_yaw_deg: 0.0
+
+    robot:
+      width_cm: 16.0
+      length_cm: 16.0
+      # Camera is at the middle of the top (front) edge: 8.0 cm ahead of center
+      camera_offset_from_center_cm: 8.0
+
+    # =========================================================================
+    # HW5 Square-Spiral Coverage Planner & Grid
+    # =========================================================================
+    spiral:
+      effective_width_cm: 16.0
+      overlap_cm: 4.0
+      # Set spacing_cm > 0 to override (effective_width_cm - overlap_cm)
+      spacing_cm: 0.0
+      # Extra clearance beyond robot geometric-center turn radius (11.31 cm)
+      boundary_buffer_cm: 4.0
+      # Whether to physically drive to configured center before 360 spin if off by > center_tolerance_m
+      confirm_center_move: true
+      center_tolerance_m: 0.20
+
+    coverage:
+      cell_size_cm: 5.0
+      completion_threshold_pct: 90.0
+      stop_on_coverage_threshold: true
+
+    # =========================================================================
+    # HW3 EKF-SLAM & Localization Reliability Configuration
+    # =========================================================================
+    slam:
+      motion_prediction_source: "cmd_vel"
+      use_cmd_vel_fallback: true
+      surveyed_landmark_sigma_m: 0.05
+      min_landmarks_for_init: 2
+      min_visual_updates_for_init: 3
+      max_pos_uncertainty_m: 0.35
+      max_heading_uncertainty_rad: 0.35
+      max_pose_age_s: 3.5
+      mahalanobis_gate_chi2: 35.0
+      vo_sigma_x_m: 0.03
+      vo_sigma_y_m: 0.03
+      vo_sigma_theta_rad: 0.04
+      cmd_sigma_forward_mps: 0.15
+      cmd_sigma_lateral_mps: 0.05
+      cmd_sigma_yaw_radps: 0.20
+      meas_sigma_range_m: 0.05
+      meas_sigma_bearing_rad: 0.05
+      meas_range_scale_dist_m: 2.0
+
+    # =========================================================================
+    # HW4 Safe-Run Motion & Control Parameters (Preserved)
+    # =========================================================================
+    motion:
+      speed_mps: 0.28
+      max_forward_step_m: 0.40
+      turn_time_360_s: 4.8
+      turn_motor_power: 0.38
+      settle_time_s: 1.2
+      position_tolerance_m: 0.06
+      heading_tolerance_deg: 7.0
+      search_step_deg: 30.0
+      init_spin_step_deg: 30.0
+      init_spin_target_deg: 350.0
+      max_init_spin_deg: 720.0
+      max_turn_pulse_deg: 45.0
+
+    # =========================================================================
+    # Logging & Output
+    # =========================================================================
+    output:
+      output_dir: "hw5_results"
+      log_interval_s: 1.0
