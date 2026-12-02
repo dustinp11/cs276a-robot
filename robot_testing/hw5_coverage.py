@@ -128,7 +128,7 @@ class BoundaryMonitor:
             return 0.0
 
         cur_clear = self.min_wall_clearance_cm(x_cam_cm, y_cam_cm, theta_rad)
-        effective_margin = min(m, max(0.5, cur_clear - 0.1))
+        effective_margin = min(m, max(1.0, cur_clear - 1.5))
 
         c = math.cos(theta_rad)
         s = math.sin(theta_rad)

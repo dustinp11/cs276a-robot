@@ -65,8 +65,8 @@
     # HW4 Safe-Run Motion & Control Parameters (Preserved)
     # =========================================================================
     motion:
-      speed_mps: 0.35
-      max_forward_step_m: 0.50
+      speed_mps: 0.28
+      max_forward_step_m: 0.40
       turn_time_360_s: 4.2
       turn_motor_power: 0.38
       settle_time_s: 1.2

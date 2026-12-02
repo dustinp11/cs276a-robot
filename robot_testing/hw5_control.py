@@ -44,8 +44,8 @@ class HW5State(Enum):
 @dataclass
 class MotionConfig:
     """HW4 safe-run calibrated motion and reliability thresholds."""
-    speed_mps: float = 0.35
-    max_forward_step_m: float = 0.50
+    speed_mps: float = 0.28
+    max_forward_step_m: float = 0.40
     turn_time_360_s: float = 4.2
     turn_motor_power: float = 0.38
     settle_time_s: float = 1.2
@@ -480,13 +480,15 @@ class HW5BehaviorCoordinator:
             )
 
         # 5. Virtual boundary safety clamp before driving forward
+        # Spiral waypoints already enforce boundary_buffer_cm (7 cm); real-time clamp guards hard wall margin (2.5 cm)
         desired_step_cm = min(dist, self.motion_cfg.max_forward_step_m) * 100.0
+        hard_wall_margin_cm = min(2.5, max(1.0, self.coverage_cfg.boundary_buffer_cm * 0.4))
         safe_step_cm = self.boundary_monitor.safe_forward_distance_cm(
             self.current_x_m * 100.0,
             self.current_y_m * 100.0,
             self.current_yaw_rad,
             desired_step_cm,
-            margin_cm=max(1.0, self.coverage_cfg.boundary_buffer_cm),
+            margin_cm=hard_wall_margin_cm,
         )
         if safe_step_cm < desired_step_cm - 0.5:
             self.boundary_clamps += 1
@@ -496,9 +498,10 @@ class HW5BehaviorCoordinator:
                 f"Clamped step from {desired_step_cm:.1f} cm to {safe_step_cm:.1f} cm at WP {self.current_wp_idx}",
             )
 
-        if safe_step_cm < 3.0:
+        min_exec_step_cm = 6.0 if desired_step_cm >= 6.0 else 3.0
+        if safe_step_cm < min_exec_step_cm:
             # If slightly misaligned toward a boundary, align precisely toward WP first before skipping
-            if abs(heading_err) > math.radians(2.0):
+            if abs(heading_err) > math.radians(1.5):
                 self.state = HW5State.COVERAGE_ORIENT
                 return MotionDirective(
                     "TURN",
@@ -593,6 +596,7 @@ class HW5ControlNode(Node):
         self.running = True
         self._spiral_published = False
         self._last_snapshot_s = 0.0
+        self._final_saved = False
 
         self.record_timer = self.create_timer(log_interval_s, self.record_telemetry_tick)
         self.mission_thread = threading.Thread(target=self.run_mission, daemon=True)
@@ -628,8 +632,8 @@ class HW5ControlNode(Node):
         self.declare_parameter("slam.max_pos_uncertainty_m", 0.35)
         self.declare_parameter("slam.max_heading_uncertainty_rad", 0.35)
         self.declare_parameter("slam.max_pose_age_s", 5.5)
-        self.declare_parameter("motion.speed_mps", 0.35)
-        self.declare_parameter("motion.max_forward_step_m", 0.50)
+        self.declare_parameter("motion.speed_mps", 0.28)
+        self.declare_parameter("motion.max_forward_step_m", 0.40)
         self.declare_parameter("motion.turn_time_360_s", 4.2)
         self.declare_parameter("motion.turn_motor_power", 0.38)
         self.declare_parameter("motion.settle_time_s", 1.2)
@@ -843,8 +847,15 @@ class HW5ControlNode(Node):
 
             if directive.action == "DONE" or directive.action == "STOP":
                 self.stop_robot()
-                self.get_logger().info(f"[{directive.state.value}] {directive.status}")
+                self.get_logger().info("=" * 60)
+                self.get_logger().info(f"MISSION {directive.state.value}: {directive.status}")
+                self.get_logger().info("=" * 60)
                 self.save_final_results()
+                self.running = False
+                try:
+                    rclpy.try_shutdown()
+                except Exception:
+                    pass
                 break
             elif directive.action == "WAIT":
                 time.sleep(0.15)
@@ -1024,6 +1035,9 @@ class HW5ControlNode(Node):
         self.marker_pub.publish(arr)
 
     def save_final_results(self):
+        if self._final_saved:
+            return
+        self._final_saved = True
         self.record_telemetry_tick()
         self._save_grid_and_summary()
 
