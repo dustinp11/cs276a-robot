@@ -15,6 +15,7 @@ setup(
             'launch/hw2.launch.py',
             'launch/hw4_safe.launch.py',
             'launch/hw5_spiral.launch.py',
+            'launch/hw5_coverup.launch.py',
         ]),
         ('share/' + package_name + '/config', [
             'config/camera_parameter.yaml',
@@ -49,6 +50,7 @@ setup(
             'hw4_control = robot_testing.hw4_safe:main',
             'hw5_slam = robot_testing.hw5_slam:main',
             'hw5_control = robot_testing.hw5_control:main',
+            'hw5_coverup = robot_testing.hw5_coverup:main',
             'hw5_visualization = robot_testing.hw5_visualization:main',
         ],
     },

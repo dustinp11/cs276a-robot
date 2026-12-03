@@ -134,8 +134,31 @@ class HW5BehaviorCoordinator:
         self.state_before_recovery: Optional[HW5State] = None
         self._visual_updates_before_drive: Optional[int] = None
         self._init_wait_start_s: Optional[float] = None
+        self.coverup_only = False
         self.events: List[dict] = []
         self.stop_reason = ""
+
+    def seed_coverup_state(
+        self,
+        covered_grid,
+        start_x_cm: float,
+        start_y_cm: float,
+        start_yaw_rad: float,
+    ) -> None:
+        """Preload prior coverage mask and pose to run missed-spot cleanup directly."""
+        if covered_grid.shape != self.tracker.covered.shape:
+            raise ValueError(
+                f"Prior coverage grid shape {covered_grid.shape} does not match {self.tracker.covered.shape}"
+            )
+        self.tracker.covered[:] = covered_grid.astype(bool)
+        self.start_cm = (float(start_x_cm), float(start_y_cm))
+        self.current_x_m = float(start_x_cm) / 100.0
+        self.current_y_m = float(start_y_cm) / 100.0
+        self.current_yaw_rad = wrap_angle(float(start_yaw_rad))
+        self.coverup_only = True
+        self.tracker.mark_motion(self.current_x_m * 100.0, self.current_y_m * 100.0, self.current_yaw_rad, 0.0)
+        self.spiral_end_coverage_pct = round(self.tracker.coverage_percentage, 2)
+        self.spiral_end_reachable_pct = round(self.tracker.reachable_coverage_percentage, 2)
 
     def log_event(self, now_s: float, event_type: str, detail: str, extra: Optional[dict] = None):
         entry = {
@@ -248,6 +271,16 @@ class HW5BehaviorCoordinator:
                     )
                     return MotionDirective("RECOVER", 0.0, self.state, "Rotating in place to acquire initial AprilTag")
                 return MotionDirective("WAIT", 0.0, self.state, "Waiting for initial AprilTag SLAM observation")
+            if self.coverup_only:
+                self.spiral_end_coverage_pct = round(self.tracker.coverage_percentage, 2)
+                self.spiral_end_reachable_pct = round(self.tracker.reachable_coverage_percentage, 2)
+                self.log_event(
+                    now_s,
+                    "COVERUP_START",
+                    f"Starting cover-up cleanup from ({self.current_x_m * 100:.1f}, {self.current_y_m * 100:.1f}) cm "
+                    f"with {self.tracker.reachable_coverage_percentage:.1f}% reachable covered",
+                )
+                return self._begin_next_cleanup(now_s)
             sx_m, sy_m = self.start_cm[0] / 100.0, self.start_cm[1] / 100.0
             dist_to_center = math.hypot(sx_m - self.current_x_m, sy_m - self.current_y_m)
             if (
@@ -846,6 +879,7 @@ class HW5ControlNode(Node):
         self._final_saved = False
 
         self.record_timer = self.create_timer(log_interval_s, self.record_telemetry_tick)
+        self._before_mission_start()
         self.mission_thread = threading.Thread(target=self.run_mission, daemon=True)
         self.mission_thread.start()
 
@@ -854,51 +888,64 @@ class HW5ControlNode(Node):
             f"{coverage_cfg.workspace_height_cm:.0f} cm | spacing={coverage_cfg.resolved_spacing_cm:.1f} cm"
         )
 
+    def _before_mission_start(self):
+        """Hook for subclasses (e.g., cover-up mode) to seed state before the mission thread starts."""
+        return
+
+    def _default_param_overrides(self) -> Dict[str, object]:
+        """Allow subclasses to override default parameter values cleanly."""
+        return {}
+
     def _declare_parameters(self):
-        self.declare_parameter("landmarks_file", "config/hw5_landmarks.json")
-        self.declare_parameter("workspace.width_cm", 300.0)
-        self.declare_parameter("workspace.height_cm", 300.0)
-        self.declare_parameter("workspace.center_x_cm", 150.0)
-        self.declare_parameter("workspace.center_y_cm", 150.0)
-        self.declare_parameter("workspace.start_x_cm", 150.0)
-        self.declare_parameter("workspace.start_y_cm", 150.0)
-        self.declare_parameter("workspace.start_yaw_deg", 90.0)
-        self.declare_parameter("robot.width_cm", 16.0)
-        self.declare_parameter("robot.length_cm", 19.0)
-        self.declare_parameter("robot.camera_offset_from_center_cm", 9.5)
-        self.declare_parameter("spiral.direction", "inward")
-        self.declare_parameter("spiral.effective_width_cm", 16.0)
-        self.declare_parameter("spiral.overlap_cm", 4.0)
-        self.declare_parameter("spiral.spacing_cm", 0.0)
-        self.declare_parameter("spiral.boundary_buffer_cm", 20.0)
-        self.declare_parameter("spiral.hard_wall_margin_cm", 20.0)
-        self.declare_parameter("spiral.confirm_center_move", True)
-        self.declare_parameter("spiral.center_tolerance_m", 0.20)
-        self.declare_parameter("coverage.cell_size_cm", 5.0)
-        self.declare_parameter("coverage.completion_threshold_pct", 95.0)
-        self.declare_parameter("coverage.stop_on_coverage_threshold", True)
-        self.declare_parameter("coverage.cleanup_enabled", True)
-        self.declare_parameter("coverage.cleanup_target_reachable_pct", 97.0)
-        self.declare_parameter("coverage.max_cleanup_targets", 15)
-        self.declare_parameter("slam.min_landmarks_for_init", 2)
-        self.declare_parameter("slam.min_visual_updates_for_init", 3)
-        self.declare_parameter("slam.max_pos_uncertainty_m", 0.35)
-        self.declare_parameter("slam.max_heading_uncertainty_rad", 0.35)
-        self.declare_parameter("slam.max_pose_age_s", 3.5)
-        self.declare_parameter("motion.speed_mps", 0.28)
-        self.declare_parameter("motion.max_forward_step_m", 0.40)
-        self.declare_parameter("motion.turn_time_360_s", 4.8)
-        self.declare_parameter("motion.turn_motor_power", 0.38)
-        self.declare_parameter("motion.settle_time_s", 1.2)
-        self.declare_parameter("motion.position_tolerance_m", 0.06)
-        self.declare_parameter("motion.heading_tolerance_deg", 7.0)
-        self.declare_parameter("motion.search_step_deg", 30.0)
-        self.declare_parameter("motion.init_spin_step_deg", 30.0)
-        self.declare_parameter("motion.init_spin_target_deg", 350.0)
-        self.declare_parameter("motion.max_init_spin_deg", 720.0)
-        self.declare_parameter("motion.max_turn_pulse_deg", 45.0)
-        self.declare_parameter("output.output_dir", "hw5_results")
-        self.declare_parameter("output.log_interval_s", 1.0)
+        overrides = self._default_param_overrides()
+
+        def decl(name: str, default):
+            self.declare_parameter(name, overrides.get(name, default))
+
+        decl("landmarks_file", "config/hw5_landmarks.json")
+        decl("workspace.width_cm", 300.0)
+        decl("workspace.height_cm", 300.0)
+        decl("workspace.center_x_cm", 150.0)
+        decl("workspace.center_y_cm", 150.0)
+        decl("workspace.start_x_cm", 150.0)
+        decl("workspace.start_y_cm", 150.0)
+        decl("workspace.start_yaw_deg", 90.0)
+        decl("robot.width_cm", 16.0)
+        decl("robot.length_cm", 19.0)
+        decl("robot.camera_offset_from_center_cm", 9.5)
+        decl("spiral.direction", "inward")
+        decl("spiral.effective_width_cm", 16.0)
+        decl("spiral.overlap_cm", 4.0)
+        decl("spiral.spacing_cm", 0.0)
+        decl("spiral.boundary_buffer_cm", 20.0)
+        decl("spiral.hard_wall_margin_cm", 20.0)
+        decl("spiral.confirm_center_move", True)
+        decl("spiral.center_tolerance_m", 0.20)
+        decl("coverage.cell_size_cm", 5.0)
+        decl("coverage.completion_threshold_pct", 95.0)
+        decl("coverage.stop_on_coverage_threshold", True)
+        decl("coverage.cleanup_enabled", True)
+        decl("coverage.cleanup_target_reachable_pct", 97.0)
+        decl("coverage.max_cleanup_targets", 15)
+        decl("slam.min_landmarks_for_init", 2)
+        decl("slam.min_visual_updates_for_init", 3)
+        decl("slam.max_pos_uncertainty_m", 0.35)
+        decl("slam.max_heading_uncertainty_rad", 0.35)
+        decl("slam.max_pose_age_s", 3.5)
+        decl("motion.speed_mps", 0.28)
+        decl("motion.max_forward_step_m", 0.40)
+        decl("motion.turn_time_360_s", 4.8)
+        decl("motion.turn_motor_power", 0.38)
+        decl("motion.settle_time_s", 1.2)
+        decl("motion.position_tolerance_m", 0.06)
+        decl("motion.heading_tolerance_deg", 7.0)
+        decl("motion.search_step_deg", 30.0)
+        decl("motion.init_spin_step_deg", 30.0)
+        decl("motion.init_spin_target_deg", 350.0)
+        decl("motion.max_init_spin_deg", 720.0)
+        decl("motion.max_turn_pulse_deg", 45.0)
+        decl("output.output_dir", "hw5_results")
+        decl("output.log_interval_s", 1.0)
 
     def _load_configs(self) -> Tuple[CoverageConfig, MotionConfig, Tuple[float, float], float, str, float]:
         cov_cfg = CoverageConfig(

@@ -99,6 +99,7 @@ class HW5SlamEngine:
         base_measurement_noise: Tuple[float, float] = (0.05, 0.05),
         range_scale_dist_m: float = 2.0,
         mahalanobis_gate: float = 35.0,
+        override_start_pose: bool = False,
     ):
         self.config_data = self._load_config(landmarks_config_path)
         self.surveyed = bool(self.config_data.get("surveyed", False))
@@ -116,7 +117,8 @@ class HW5SlamEngine:
             yaw_deg=float(mount.get("yaw_deg", 0.0)),
         )
 
-        init_cfg = self.config_data.get("initial_robot_pose_cm", {})
+        self.override_start_pose = bool(override_start_pose)
+        init_cfg = {} if self.override_start_pose else self.config_data.get("initial_robot_pose_cm", {})
         init_x_m = float(init_cfg.get("x_cm", start_pose_cm[0])) / 100.0
         init_y_m = float(init_cfg.get("y_cm", start_pose_cm[1])) / 100.0
         if "yaw_deg" in init_cfg:
@@ -482,6 +484,7 @@ class HW5SlamNode(Node):
         self.declare_parameter("slam.motion_prediction_source", "cmd_vel")
         self.declare_parameter("slam.use_cmd_vel_fallback", True)
         self.declare_parameter("slam.use_known_start_pose", True)
+        self.declare_parameter("slam.override_start_pose", False)
         self.declare_parameter("slam.surveyed_landmark_sigma_m", 0.05)
         self.declare_parameter("slam.mahalanobis_gate_chi2", 13.82)
         self.declare_parameter("slam.vo_sigma_x_m", 0.03)
@@ -524,6 +527,7 @@ class HW5SlamNode(Node):
             ),
             range_scale_dist_m=float(self.get_parameter("slam.meas_range_scale_dist_m").value),
             mahalanobis_gate=float(self.get_parameter("slam.mahalanobis_gate_chi2").value),
+            override_start_pose=bool(self.get_parameter("slam.override_start_pose").value),
         )
 
         self.output_dir = Path(str(self.get_parameter("output.output_dir").value))

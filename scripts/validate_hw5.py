@@ -20,6 +20,7 @@ from robot_testing.hw3_ekf_slam import (
     wrap_angle,
 )
 from robot_testing.hw5_control import HW5BehaviorCoordinator, HW5State, MotionConfig
+from robot_testing.hw5_coverup import load_prior_run_state
 from robot_testing.hw5_coverage import (
     CoverageConfig,
     CoverageGuaranteeAnalyzer,
@@ -431,6 +432,98 @@ def check_cleanup_revisit():
     )
 
 
+def check_coverup_resume():
+    """Verify cover-up mode resumes in-place from hw5_results/ without re-running the spiral."""
+    root = Path(__file__).resolve().parent.parent
+    prior_dir = root / "hw5_results"
+    if not (prior_dir / "hw5_coverage_grid.npz").is_file():
+        print("[SKIP] hw5_results/ not present; skipping cover-up resume check.")
+        return
+
+    prior = load_prior_run_state(str(prior_dir))
+    slam = HW5SlamEngine(
+        landmarks_config_path=str(root / "config" / "hw5_landmarks.json"),
+        start_pose_cm=(prior["start_x_cm"], prior["start_y_cm"], prior["start_yaw_rad"]),
+        use_known_start_pose=True,
+        override_start_pose=True,
+    )
+    init_x_cm = float(slam.ekf.mu[0]) * 100.0
+    init_y_cm = float(slam.ekf.mu[1]) * 100.0
+    init_yaw_deg = math.degrees(float(slam.ekf.mu[2]))
+    assert abs(init_x_cm - prior["start_x_cm"]) < 1e-4, f"SLAM x override mismatch: {init_x_cm} vs {prior['start_x_cm']}"
+    assert abs(init_y_cm - prior["start_y_cm"]) < 1e-4, f"SLAM y override mismatch: {init_y_cm} vs {prior['start_y_cm']}"
+    assert abs(wrap_angle(float(slam.ekf.mu[2]) - prior["start_yaw_rad"])) < 1e-4, "SLAM yaw override mismatch"
+
+    cov_cfg = CoverageConfig(
+        stop_on_coverage_threshold=False,
+        cleanup_enabled=True,
+        cleanup_target_reachable_pct=99.5,
+        max_cleanup_targets=40,
+    )
+    mot_cfg = MotionConfig(
+        min_landmarks_for_init=1,
+        min_visual_updates_for_init=1,
+    )
+    coord = HW5BehaviorCoordinator(
+        cov_cfg,
+        mot_cfg,
+        start_cm=(prior["start_x_cm"], prior["start_y_cm"]),
+        start_yaw_rad=prior["start_yaw_rad"],
+    )
+    coord.seed_coverup_state(
+        prior["covered"],
+        prior["start_x_cm"],
+        prior["start_y_cm"],
+        prior["start_yaw_rad"],
+    )
+    initial_reach = coord.tracker.reachable_coverage_percentage
+
+    pose = [prior["start_x_cm"] / 100.0, prior["start_y_cm"] / 100.0, prior["start_yaw_rad"]]
+    t = 0.0
+    vis = 1
+    coord.update_slam_state(pose[0], pose[1], pose[2], 0.02, 0.02, True, True, 12, vis, t)
+
+    seen_states = set()
+    min_wall_clear = math.inf
+    for _ in range(400):
+        directive = coord.step(t)
+        seen_states.add(coord.state)
+        clr = coord.boundary_monitor.min_wall_clearance_cm(pose[0] * 100.0, pose[1] * 100.0, pose[2])
+        min_wall_clear = min(min_wall_clear, clr)
+        if directive.action == "DONE":
+            break
+        if directive.action == "TURN":
+            cx = pose[0] - 0.095 * math.cos(pose[2])
+            cy = pose[1] - 0.095 * math.sin(pose[2])
+            pose[2] = wrap_angle(pose[2] + directive.value)
+            pose[0] = cx + 0.095 * math.cos(pose[2])
+            pose[1] = cy + 0.095 * math.sin(pose[2])
+            t += 1.0
+        elif directive.action == "DRIVE":
+            pose[0] += directive.value * math.cos(pose[2])
+            pose[1] += directive.value * math.sin(pose[2])
+            t += 1.2
+        else:
+            t += 0.2
+        vis += 1
+        coord.update_slam_state(pose[0], pose[1], pose[2], 0.02, 0.02, True, True, 12, vis, t)
+
+    assert HW5State.CONFIRM_CENTER not in seen_states, "Cover-up should not move to center!"
+    assert HW5State.INITIAL_ROTATION_360 not in seen_states, "Cover-up should not run initial 360 rotation!"
+    assert HW5State.PLAN_SPIRAL not in seen_states, "Cover-up should not re-run spiral!"
+    assert coord.state == HW5State.COMPLETED, f"Expected COMPLETED, got {coord.state} ({coord.stop_reason})"
+    assert coord.cleanup_targets_visited >= 1, "Cover-up did not visit any cleanup targets"
+    assert coord.tracker.reachable_coverage_percentage >= 98.5, (
+        f"Cover-up reachable coverage too low: {coord.tracker.reachable_coverage_percentage:.1f}%"
+    )
+    assert min_wall_clear >= 15.0, f"Cover-up approached wall too closely: {min_wall_clear:.2f}cm"
+    print(
+        f"[PASS] Cover-up resume from ({init_x_cm:.1f}, {init_y_cm:.1f} cm, {init_yaw_deg:.1f} deg): "
+        f"{initial_reach:.1f}% -> {coord.tracker.reachable_coverage_percentage:.1f}% reachable "
+        f"(targets={coord.cleanup_targets_visited}, min_wall_clear={min_wall_clear:.2f}cm)"
+    )
+
+
 def check_rotate_until_tag_recovery():
     """Verify losing AprilTags at startup or after a drive immediately enters LOCALIZATION_RECOVERY."""
     cov_cfg = CoverageConfig()
@@ -496,6 +589,7 @@ def main():
     check_syntax()
     check_rotate_until_tag_recovery()
     check_cleanup_revisit()
+    check_coverup_resume()
     with tempfile.TemporaryDirectory(prefix="hw5_val_") as tmp:
         tmp_path = Path(tmp)
         d1 = tmp_path / "unsurveyed"
