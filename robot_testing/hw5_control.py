@@ -36,6 +36,8 @@ class HW5State(Enum):
     PLAN_SPIRAL = "PLAN_SPIRAL"
     COVERAGE_ORIENT = "COVERAGE_ORIENT"
     COVERAGE_DRIVE = "COVERAGE_DRIVE"
+    CLEANUP_ORIENT = "CLEANUP_ORIENT"
+    CLEANUP_DRIVE = "CLEANUP_DRIVE"
     LOCALIZATION_RECOVERY = "LOCALIZATION_RECOVERY"
     COMPLETED = "COMPLETED"
     STOPPED = "STOPPED"
@@ -121,6 +123,13 @@ class HW5BehaviorCoordinator:
         # Stats & events
         self.recovery_attempts = 0
         self.boundary_clamps = 0
+        self._wp_block_streak = 0
+        self._last_blocked_wp = -1
+        self.cleanup_target_center_cm: Optional[Tuple[float, float]] = None
+        self.cleanup_visited_targets: List[Tuple[float, float]] = []
+        self.cleanup_targets_visited: int = 0
+        self.spiral_end_coverage_pct: Optional[float] = None
+        self.spiral_end_reachable_pct: Optional[float] = None
         self.state_before_recovery: Optional[HW5State] = None
         self.events: List[dict] = []
         self.stop_reason = ""
@@ -204,6 +213,11 @@ class HW5BehaviorCoordinator:
     def current_target_xy_m(self) -> Tuple[float, float]:
         if self.state == HW5State.CONFIRM_CENTER:
             return self.start_cm[0] / 100.0, self.start_cm[1] / 100.0
+        if (
+            self.state in (HW5State.CLEANUP_ORIENT, HW5State.CLEANUP_DRIVE)
+            and self.cleanup_target_center_cm is not None
+        ):
+            return self.cleanup_target_center_cm[0] / 100.0, self.cleanup_target_center_cm[1] / 100.0
         if 0 <= self.current_wp_idx < len(self.waypoints):
             wp = self.waypoints[self.current_wp_idx]
             return wp.x_m, wp.y_m
@@ -259,6 +273,9 @@ class HW5BehaviorCoordinator:
 
         if self.state in (HW5State.COVERAGE_ORIENT, HW5State.COVERAGE_DRIVE):
             return self._step_coverage(now_s)
+
+        if self.state in (HW5State.CLEANUP_ORIENT, HW5State.CLEANUP_DRIVE):
+            return self._step_cleanup(now_s)
 
         return MotionDirective("WAIT", 0.0, self.state, "Idle")
 
@@ -381,18 +398,246 @@ class HW5BehaviorCoordinator:
         self._set_state(HW5State.COVERAGE_ORIENT, now_s, f"Navigating to spiral WP {self.current_wp_idx}")
         return self._step_coverage(now_s)
 
-    def _step_coverage(self, now_s: float) -> MotionDirective:
-        # 1. Coverage completion threshold check
+    def _robot_center_m(self) -> Tuple[float, float]:
+        """Return robot geometric center (m) by backing out the forward camera offset."""
+        cam_off_m = self.coverage_cfg.camera_offset_from_center_cm / 100.0
+        return (
+            self.current_x_m - cam_off_m * math.cos(self.current_yaw_rad),
+            self.current_y_m - cam_off_m * math.sin(self.current_yaw_rad),
+        )
+
+    def _complete_mission(self, now_s: float, reason: str) -> MotionDirective:
+        """Record completion reason and transition cleanly to COMPLETED."""
+        self.stop_reason = reason
+        self._set_state(HW5State.COMPLETED, now_s, self.stop_reason)
+        return MotionDirective("DONE", 0.0, self.state, self.stop_reason)
+
+    def _finish_spiral_or_start_cleanup(self, now_s: float, reason_prefix: str) -> MotionDirective:
+        """Record end-of-spiral stats and either begin missed-spot cleanup or complete."""
+        self.spiral_end_coverage_pct = round(self.tracker.coverage_percentage, 2)
+        self.spiral_end_reachable_pct = round(self.tracker.reachable_coverage_percentage, 2)
+        self.log_event(
+            now_s,
+            "SPIRAL_COMPLETE",
+            f"{reason_prefix}: {self.spiral_end_coverage_pct:.1f}% workspace "
+            f"({self.spiral_end_reachable_pct:.1f}% reachable)",
+        )
         if (
-            self.coverage_cfg.stop_on_coverage_threshold
-            and self.tracker.coverage_percentage >= self.coverage_cfg.completion_threshold_pct
+            self.coverage_cfg.cleanup_enabled
+            and self.tracker.reachable_coverage_percentage < self.coverage_cfg.cleanup_target_reachable_pct
         ):
-            self.stop_reason = (
-                f"Coverage threshold reached: {self.tracker.coverage_percentage:.1f}% >= "
-                f"{self.coverage_cfg.completion_threshold_pct:.1f}%"
+            self._wp_block_streak = 0
+            self._last_blocked_wp = -1
+            return self._begin_next_cleanup(now_s)
+
+        return self._complete_mission(
+            now_s,
+            f"{reason_prefix}! Covered {self.tracker.coverage_percentage:.1f}% of workspace "
+            f"({self.tracker.reachable_coverage_percentage:.1f}% reachable)",
+        )
+
+    def _begin_next_cleanup(self, now_s: float) -> MotionDirective:
+        """Select the nearest uncovered safe center target, or finish if done."""
+        if self.tracker.reachable_coverage_percentage >= self.coverage_cfg.cleanup_target_reachable_pct:
+            return self._complete_mission(
+                now_s,
+                f"Cleanup target reached! Covered {self.tracker.coverage_percentage:.1f}% of workspace "
+                f"({self.tracker.reachable_coverage_percentage:.1f}% reachable)",
             )
-            self._set_state(HW5State.COMPLETED, now_s, self.stop_reason)
-            return MotionDirective("DONE", 0.0, self.state, self.stop_reason)
+        if self.cleanup_targets_visited >= self.coverage_cfg.max_cleanup_targets:
+            return self._complete_mission(
+                now_s,
+                f"Spiral + cleanup complete (max {self.coverage_cfg.max_cleanup_targets} targets)! "
+                f"Covered {self.tracker.coverage_percentage:.1f}% of workspace "
+                f"({self.tracker.reachable_coverage_percentage:.1f}% reachable)",
+            )
+
+        rx_c, ry_c = self._robot_center_m()
+        target = self.tracker.next_missed_spot_center(
+            rx_c * 100.0,
+            ry_c * 100.0,
+            self.planner.safe_center_bounds_cm(),
+            self.cleanup_visited_targets,
+        )
+        if target is None:
+            return self._complete_mission(
+                now_s,
+                f"Spiral + cleanup complete! Covered {self.tracker.coverage_percentage:.1f}% of workspace "
+                f"({self.tracker.reachable_coverage_percentage:.1f}% reachable)",
+            )
+
+        self.cleanup_target_center_cm = target
+        self.cleanup_visited_targets.append(target)
+        self.cleanup_targets_visited += 1
+        self._wp_block_streak = 0
+        self._last_blocked_wp = 10000 + self.cleanup_targets_visited
+        self._set_state(
+            HW5State.CLEANUP_ORIENT,
+            now_s,
+            f"Cleanup target {self.cleanup_targets_visited}: ({target[0]:.1f}, {target[1]:.1f}) cm",
+        )
+        return MotionDirective(
+            "WAIT",
+            0.0,
+            self.state,
+            f"Starting cleanup target {self.cleanup_targets_visited}",
+        )
+
+    def _orient_or_drive_toward(
+        self,
+        now_s: float,
+        target_center_x_m: float,
+        target_center_y_m: float,
+        orient_state: HW5State,
+        drive_state: HW5State,
+        target_label: str,
+        block_id: int,
+    ) -> Tuple[Optional[MotionDirective], bool]:
+        """Orient toward or drive safely toward a center target; returns (directive, should_skip)."""
+        rx_c, ry_c = self._robot_center_m()
+        dx = target_center_x_m - rx_c
+        dy = target_center_y_m - ry_c
+        dist = math.hypot(dx, dy)
+
+        desired_yaw = math.atan2(dy, dx)
+        heading_err = wrap_angle(desired_yaw - self.current_yaw_rad)
+        orient_threshold = (
+            max(self.motion_cfg.heading_tolerance_rad, math.radians(15.0))
+            if self.state == drive_state
+            else self.motion_cfg.heading_tolerance_rad
+        )
+        if abs(heading_err) > orient_threshold:
+            self.state = orient_state
+            turn_step = math.copysign(
+                min(abs(heading_err), math.radians(self.motion_cfg.max_turn_pulse_deg)),
+                heading_err,
+            )
+            return (
+                MotionDirective(
+                    "TURN",
+                    turn_step,
+                    self.state,
+                    f"Orienting toward {target_label}: err={math.degrees(heading_err):.1f} deg",
+                ),
+                False,
+            )
+
+        desired_step_cm = min(dist, self.motion_cfg.max_forward_step_m) * 100.0
+        safe_step_cm = self.boundary_monitor.safe_forward_distance_cm(
+            self.current_x_m * 100.0,
+            self.current_y_m * 100.0,
+            self.current_yaw_rad,
+            desired_step_cm,
+            margin_cm=self.coverage_cfg.hard_wall_margin_cm,
+        )
+        if safe_step_cm < desired_step_cm - 0.5:
+            self.boundary_clamps += 1
+            self.log_event(
+                now_s,
+                "BOUNDARY_CLAMP",
+                f"Clamped step from {desired_step_cm:.1f} cm to {safe_step_cm:.1f} cm at {target_label}",
+            )
+
+        min_exec_step_cm = 6.0 if desired_step_cm >= 6.0 else 3.0
+        if safe_step_cm < min_exec_step_cm:
+            if self._last_blocked_wp == block_id:
+                self._wp_block_streak += 1
+            else:
+                self._last_blocked_wp = block_id
+                self._wp_block_streak = 1
+
+            # Turn threshold MUST exceed execute_turn's 3.0 deg deadband to prevent a zero-sleep busy loop
+            if self._wp_block_streak < 3 and abs(heading_err) >= math.radians(3.5):
+                self.state = orient_state
+                return (
+                    MotionDirective(
+                        "TURN",
+                        heading_err,
+                        self.state,
+                        f"Boundary-guarded align toward {target_label} (err={math.degrees(heading_err):.1f} deg)",
+                    ),
+                    False,
+                )
+            self._wp_block_streak = 0
+            return None, True
+
+        self.state = drive_state
+        return (
+            MotionDirective(
+                "DRIVE",
+                safe_step_cm / 100.0,
+                self.state,
+                f"Driving {safe_step_cm:.1f} cm toward {target_label} "
+                f"(cov={self.tracker.coverage_percentage:.1f}%)",
+            ),
+            False,
+        )
+
+    def _step_cleanup(self, now_s: float) -> MotionDirective:
+        """Visit missed uncovered reachable spots after the spiral completes."""
+        ok, reason = self.is_pose_reliable(now_s)
+        if not ok:
+            self.state_before_recovery = self.state
+            self._set_state(HW5State.LOCALIZATION_RECOVERY, now_s, reason)
+            return MotionDirective("RECOVER", 0.0, self.state, reason)
+
+        if self.tracker.reachable_coverage_percentage >= self.coverage_cfg.cleanup_target_reachable_pct:
+            return self._complete_mission(
+                now_s,
+                f"Cleanup target reached! Covered {self.tracker.coverage_percentage:.1f}% of workspace "
+                f"({self.tracker.reachable_coverage_percentage:.1f}% reachable)",
+            )
+
+        if self.cleanup_target_center_cm is None:
+            return self._begin_next_cleanup(now_s)
+
+        tx_cm, ty_cm = self.cleanup_target_center_cm
+        rx_c, ry_c = self._robot_center_m()
+        dist = math.hypot(tx_cm / 100.0 - rx_c, ty_cm / 100.0 - ry_c)
+        if dist <= 0.08:
+            self.log_event(
+                now_s,
+                "CLEANUP_REACHED",
+                f"Reached cleanup target {self.cleanup_targets_visited} ({tx_cm:.1f}, {ty_cm:.1f}) cm",
+            )
+            self.cleanup_target_center_cm = None
+            return self._begin_next_cleanup(now_s)
+
+        directive, should_skip = self._orient_or_drive_toward(
+            now_s,
+            tx_cm / 100.0,
+            ty_cm / 100.0,
+            HW5State.CLEANUP_ORIENT,
+            HW5State.CLEANUP_DRIVE,
+            f"cleanup #{self.cleanup_targets_visited}",
+            10000 + self.cleanup_targets_visited,
+        )
+        if should_skip:
+            self.log_event(
+                now_s,
+                "BOUNDARY_SKIP_CLEANUP",
+                f"Virtual boundary reached near cleanup #{self.cleanup_targets_visited}; selecting next target",
+            )
+            self.cleanup_target_center_cm = None
+            return self._begin_next_cleanup(now_s)
+
+        assert directive is not None
+        return directive
+
+    def _step_coverage(self, now_s: float) -> MotionDirective:
+        # 1. Early coverage threshold check (skip during spiral if post-spiral cleanup is enabled)
+        if not self.coverage_cfg.cleanup_enabled:
+            if (
+                self.coverage_cfg.stop_on_coverage_threshold
+                and self.tracker.coverage_percentage >= self.coverage_cfg.completion_threshold_pct
+            ):
+                return self._complete_mission(
+                    now_s,
+                    f"Coverage threshold reached: {self.tracker.coverage_percentage:.1f}% >= "
+                    f"{self.coverage_cfg.completion_threshold_pct:.1f}%",
+                )
+        elif self.tracker.reachable_coverage_percentage >= self.coverage_cfg.cleanup_target_reachable_pct:
+            return self._finish_spiral_or_start_cleanup(now_s, "Spiral reached cleanup coverage target")
 
         # 2. Localization reliability check (stop & recover if stale or uncertain)
         ok, reason = self.is_pose_reliable(now_s)
@@ -403,18 +648,11 @@ class HW5BehaviorCoordinator:
 
         # 3. Check remaining waypoints
         if self.current_wp_idx >= len(self.waypoints):
-            self.stop_reason = (
-                f"Spiral coverage complete! Covered {self.tracker.coverage_percentage:.1f}% of workspace "
-                f"({self.tracker.reachable_coverage_percentage:.1f}% reachable)"
-            )
-            self._set_state(HW5State.COMPLETED, now_s, self.stop_reason)
-            return MotionDirective("DONE", 0.0, self.state, self.stop_reason)
+            return self._finish_spiral_or_start_cleanup(now_s, "Spiral coverage complete")
 
         # Navigate using the robot's geometric center so turning around the wheel axle keeps
         # desired headings strictly orthogonal to the square spiral (avoiding camera-offset tilt).
-        cam_off_m = self.coverage_cfg.camera_offset_from_center_cm / 100.0
-        rx_c = self.current_x_m - cam_off_m * math.cos(self.current_yaw_rad)
-        ry_c = self.current_y_m - cam_off_m * math.sin(self.current_yaw_rad)
+        rx_c, ry_c = self._robot_center_m()
 
         wp = self.waypoints[self.current_wp_idx]
         dx = wp.center_x_m - rx_c
@@ -446,69 +684,21 @@ class HW5BehaviorCoordinator:
             )
             self.current_wp_idx += 1
             if self.current_wp_idx >= len(self.waypoints):
-                self.stop_reason = (
-                    f"Spiral coverage complete! Covered {self.tracker.coverage_percentage:.1f}% of workspace "
-                    f"({self.tracker.reachable_coverage_percentage:.1f}% reachable)"
-                )
-                self._set_state(HW5State.COMPLETED, now_s, self.stop_reason)
-                return MotionDirective("DONE", 0.0, self.state, self.stop_reason)
+                return self._finish_spiral_or_start_cleanup(now_s, "Spiral coverage complete")
             self._set_state(HW5State.COVERAGE_ORIENT, now_s, f"Advancing to WP {self.current_wp_idx}")
             wp = self.waypoints[self.current_wp_idx]
-            dx = wp.center_x_m - rx_c
-            dy = wp.center_y_m - ry_c
-            dist = math.hypot(dx, dy)
 
-        # 4. Orient toward waypoint (with hysteresis so minor yaw jitter while driving doesn't ping-pong)
-        desired_yaw = math.atan2(dy, dx)
-        heading_err = wrap_angle(desired_yaw - self.current_yaw_rad)
-        orient_threshold = (
-            max(self.motion_cfg.heading_tolerance_rad, math.radians(15.0))
-            if self.state == HW5State.COVERAGE_DRIVE
-            else self.motion_cfg.heading_tolerance_rad
+        # 4 & 5. Orient toward waypoint and drive forward with real-time hard wall guard
+        directive, should_skip = self._orient_or_drive_toward(
+            now_s,
+            wp.center_x_m,
+            wp.center_y_m,
+            HW5State.COVERAGE_ORIENT,
+            HW5State.COVERAGE_DRIVE,
+            f"WP {self.current_wp_idx}/{len(self.waypoints) - 1}",
+            self.current_wp_idx,
         )
-        if abs(heading_err) > orient_threshold:
-            self.state = HW5State.COVERAGE_ORIENT
-            turn_step = math.copysign(
-                min(abs(heading_err), math.radians(self.motion_cfg.max_turn_pulse_deg)),
-                heading_err,
-            )
-            return MotionDirective(
-                "TURN",
-                turn_step,
-                self.state,
-                f"Orienting toward WP {self.current_wp_idx}: err={math.degrees(heading_err):.1f} deg",
-            )
-
-        # 5. Virtual boundary safety clamp before driving forward
-        # Spiral waypoints already enforce boundary_buffer_cm (7 cm); real-time clamp guards hard wall margin (2.5 cm)
-        desired_step_cm = min(dist, self.motion_cfg.max_forward_step_m) * 100.0
-        hard_wall_margin_cm = min(2.5, max(1.0, self.coverage_cfg.boundary_buffer_cm * 0.4))
-        safe_step_cm = self.boundary_monitor.safe_forward_distance_cm(
-            self.current_x_m * 100.0,
-            self.current_y_m * 100.0,
-            self.current_yaw_rad,
-            desired_step_cm,
-            margin_cm=hard_wall_margin_cm,
-        )
-        if safe_step_cm < desired_step_cm - 0.5:
-            self.boundary_clamps += 1
-            self.log_event(
-                now_s,
-                "BOUNDARY_CLAMP",
-                f"Clamped step from {desired_step_cm:.1f} cm to {safe_step_cm:.1f} cm at WP {self.current_wp_idx}",
-            )
-
-        min_exec_step_cm = 6.0 if desired_step_cm >= 6.0 else 3.0
-        if safe_step_cm < min_exec_step_cm:
-            # If slightly misaligned toward a boundary, align precisely toward WP first before skipping
-            if abs(heading_err) > math.radians(1.5):
-                self.state = HW5State.COVERAGE_ORIENT
-                return MotionDirective(
-                    "TURN",
-                    heading_err,
-                    self.state,
-                    f"Boundary-guarded align toward WP {self.current_wp_idx} (err={math.degrees(heading_err):.1f} deg)",
-                )
+        if should_skip:
             self.log_event(
                 now_s,
                 "BOUNDARY_SKIP_WP",
@@ -516,22 +706,11 @@ class HW5BehaviorCoordinator:
             )
             self.current_wp_idx += 1
             if self.current_wp_idx >= len(self.waypoints):
-                self.stop_reason = (
-                    f"Spiral stopped safely at boundary; covered {self.tracker.coverage_percentage:.1f}% "
-                    f"({self.tracker.reachable_coverage_percentage:.1f}% reachable)"
-                )
-                self._set_state(HW5State.COMPLETED, now_s, self.stop_reason)
-                return MotionDirective("DONE", 0.0, self.state, self.stop_reason)
+                return self._finish_spiral_or_start_cleanup(now_s, "Spiral stopped safely at boundary")
             return MotionDirective("WAIT", 0.0, HW5State.COVERAGE_ORIENT, "Skipping boundary-blocked WP")
 
-        self.state = HW5State.COVERAGE_DRIVE
-        return MotionDirective(
-            "DRIVE",
-            safe_step_cm / 100.0,
-            self.state,
-            f"Driving {safe_step_cm:.1f} cm toward WP {self.current_wp_idx}/{len(self.waypoints) - 1} "
-            f"(cov={self.tracker.coverage_percentage:.1f}%)",
-        )
+        assert directive is not None
+        return directive
 
 
 # =============================================================================
@@ -621,12 +800,16 @@ class HW5ControlNode(Node):
         self.declare_parameter("spiral.effective_width_cm", 16.0)
         self.declare_parameter("spiral.overlap_cm", 4.0)
         self.declare_parameter("spiral.spacing_cm", 0.0)
-        self.declare_parameter("spiral.boundary_buffer_cm", 7.0)
+        self.declare_parameter("spiral.boundary_buffer_cm", 9.0)
+        self.declare_parameter("spiral.hard_wall_margin_cm", 5.0)
         self.declare_parameter("spiral.confirm_center_move", True)
         self.declare_parameter("spiral.center_tolerance_m", 0.20)
         self.declare_parameter("coverage.cell_size_cm", 5.0)
-        self.declare_parameter("coverage.completion_threshold_pct", 84.0)
+        self.declare_parameter("coverage.completion_threshold_pct", 82.0)
         self.declare_parameter("coverage.stop_on_coverage_threshold", True)
+        self.declare_parameter("coverage.cleanup_enabled", True)
+        self.declare_parameter("coverage.cleanup_target_reachable_pct", 97.0)
+        self.declare_parameter("coverage.max_cleanup_targets", 15)
         self.declare_parameter("slam.min_landmarks_for_init", 2)
         self.declare_parameter("slam.min_visual_updates_for_init", 3)
         self.declare_parameter("slam.max_pos_uncertainty_m", 0.35)
@@ -660,9 +843,13 @@ class HW5ControlNode(Node):
             overlap_cm=float(self.get_parameter("spiral.overlap_cm").value),
             spacing_cm=float(self.get_parameter("spiral.spacing_cm").value),
             boundary_buffer_cm=float(self.get_parameter("spiral.boundary_buffer_cm").value),
+            hard_wall_margin_cm=float(self.get_parameter("spiral.hard_wall_margin_cm").value),
             cell_size_cm=float(self.get_parameter("coverage.cell_size_cm").value),
             completion_threshold_pct=float(self.get_parameter("coverage.completion_threshold_pct").value),
             stop_on_coverage_threshold=bool(self.get_parameter("coverage.stop_on_coverage_threshold").value),
+            cleanup_enabled=bool(self.get_parameter("coverage.cleanup_enabled").value),
+            cleanup_target_reachable_pct=float(self.get_parameter("coverage.cleanup_target_reachable_pct").value),
+            max_cleanup_targets=int(self.get_parameter("coverage.max_cleanup_targets").value),
         )
         mot_cfg = MotionConfig(
             speed_mps=float(self.get_parameter("motion.speed_mps").value),
@@ -864,10 +1051,16 @@ class HW5ControlNode(Node):
                 self.recover_localization()
             elif directive.action == "TURN":
                 self.get_logger().info(f"[{directive.state.value}] {directive.status}")
-                self.execute_turn(directive.value)
+                if abs(directive.value) < math.radians(3.0):
+                    time.sleep(0.05)
+                else:
+                    self.execute_turn(directive.value)
             elif directive.action == "DRIVE":
                 self.get_logger().info(f"[{directive.state.value}] {directive.status}")
-                self.execute_drive(directive.value)
+                if directive.value <= 0.01:
+                    time.sleep(0.05)
+                else:
+                    self.execute_drive(directive.value)
 
         self.stop_robot()
 
@@ -943,6 +1136,9 @@ class HW5ControlNode(Node):
                     "reason": c.stop_reason,
                     "coverage_pct": round(c.tracker.coverage_percentage, 2),
                     "reachable_coverage_pct": round(c.tracker.reachable_coverage_percentage, 2),
+                    "spiral_end_coverage_pct": c.spiral_end_coverage_pct,
+                    "spiral_end_reachable_pct": c.spiral_end_reachable_pct,
+                    "cleanup_targets_visited": c.cleanup_targets_visited,
                     "covered_cells": c.tracker.covered_cells,
                     "total_cells": c.tracker.total_cells,
                     "observed_landmarks": c.observed_landmarks,

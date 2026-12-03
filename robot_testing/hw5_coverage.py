@@ -31,10 +31,14 @@ class CoverageConfig:
     effective_width_cm: float = 16.0
     overlap_cm: float = 4.0
     spacing_cm: float = 0.0  # <= 0 uses (effective_width_cm - overlap_cm)
-    boundary_buffer_cm: float = 7.0
+    boundary_buffer_cm: float = 9.0
+    hard_wall_margin_cm: float = 5.0
     cell_size_cm: float = 5.0
-    completion_threshold_pct: float = 84.0
+    completion_threshold_pct: float = 82.0
     stop_on_coverage_threshold: bool = True
+    cleanup_enabled: bool = True
+    cleanup_target_reachable_pct: float = 97.0
+    max_cleanup_targets: int = 15
 
     @property
     def resolved_spacing_cm(self) -> float:
@@ -120,18 +124,31 @@ class BoundaryMonitor:
         desired_dist_cm: float,
         margin_cm: Optional[float] = None,
     ) -> float:
-        """Clamp forward travel so the 16x16 cm robot footprint never crosses a virtual wall."""
+        """Clamp forward travel so the 16x19 cm robot footprint never crosses a virtual wall.
+
+        If the footprint is already slightly past margin (e.g. from SLAM jump or overshoot),
+        still allow driving forward if doing so moves away from the violated boundary.
+        """
         m = self.safety_margin_cm if margin_cm is None else float(margin_cm)
         if desired_dist_cm <= 0.0:
             return 0.0
-        if not self.is_within_workspace(x_cam_cm, y_cam_cm, theta_rad, margin_cm=0.0):
-            return 0.0
 
         cur_clear = self.min_wall_clearance_cm(x_cam_cm, y_cam_cm, theta_rad)
-        effective_margin = min(m, max(1.0, cur_clear - 1.5))
-
         c = math.cos(theta_rad)
         s = math.sin(theta_rad)
+
+        # If already below hard boundary (cur_clear < 0.5), permit forward motion only if it escapes inward
+        if cur_clear < 0.5:
+            best_d = 0.0
+            for frac in (1.0, 0.75, 0.5, 0.25):
+                d_try = desired_dist_cm * frac
+                end_clear = self.min_wall_clearance_cm(x_cam_cm + d_try * c, y_cam_cm + d_try * s, theta_rad)
+                if end_clear >= m or end_clear > cur_clear + 0.05:
+                    best_d = d_try
+                    break
+            return float(best_d)
+
+        effective_margin = min(m, max(0.5, cur_clear - 1.5))
         if self.is_within_workspace(
             x_cam_cm + desired_dist_cm * c,
             y_cam_cm + desired_dist_cm * s,
@@ -392,6 +409,53 @@ class CoverageTracker:
 
     def uncovered_interior_cells(self) -> int:
         return int(np.count_nonzero((~self.covered) & self.reachable_mask))
+
+    def is_point_covered(self, x_cm: float, y_cm: float) -> bool:
+        xi = int(np.clip(math.floor(x_cm / self.cell_size_cm), 0, self.nx - 1))
+        yi = int(np.clip(math.floor(y_cm / self.cell_size_cm), 0, self.ny - 1))
+        return bool(self.covered[yi, xi])
+
+    def next_missed_spot_center(
+        self,
+        robot_center_x_cm: float,
+        robot_center_y_cm: float,
+        safe_bounds_cm: Tuple[float, float, float, float],
+        visited_targets: List[Tuple[float, float]],
+        min_sep_cm: float = 10.0,
+    ) -> Optional[Tuple[float, float]]:
+        """Select the nearest uncovered reachable region clamped within safe center bounds."""
+        uncov_ys, uncov_xs = np.nonzero((~self.covered) & self.reachable_mask)
+        if len(uncov_xs) == 0:
+            return None
+
+        sx_min, sx_max, sy_min, sy_max = safe_bounds_cm
+        best_score = float("inf")
+        best_target: Optional[Tuple[float, float]] = None
+
+        for yi, xi in zip(uncov_ys, uncov_xs):
+            ux = float(self.x_centers[xi])
+            uy = float(self.y_centers[yi])
+            tx = float(np.clip(ux, sx_min, sx_max))
+            ty = float(np.clip(uy, sy_min, sy_max))
+
+            if any(math.hypot(tx - vx, ty - vy) < min_sep_cm for vx, vy in visited_targets):
+                continue
+
+            # Count uncovered reachable neighbors in 3x3 window to prioritize real strips over isolated 1-cell noise
+            y0, y1 = max(0, yi - 1), min(self.ny, yi + 2)
+            x0, x1 = max(0, xi - 1), min(self.nx, xi + 2)
+            patch_uncov = int(np.count_nonzero((~self.covered[y0:y1, x0:x1]) & self.reachable_mask[y0:y1, x0:x1]))
+            if patch_uncov < 2 and len(uncov_xs) > 5:
+                continue
+
+            dist = math.hypot(tx - robot_center_x_cm, ty - robot_center_y_cm)
+            # Slight bonus for larger uncovered patches while remaining strongly nearest-first
+            score = dist - 3.0 * patch_uncov
+            if score < best_score:
+                best_score = score
+                best_target = (tx, ty)
+
+        return best_target
 
     def save_npz(self, path: str, waypoints: Optional[List[SpiralWaypoint]] = None):
         payload = {

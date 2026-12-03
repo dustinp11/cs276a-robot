@@ -113,7 +113,7 @@ def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path):
         start_pose_cm=(150.0, 150.0, 0.0),
         motion_prediction_source="cmd_vel",
     )
-    cov_cfg = CoverageConfig(completion_threshold_pct=84.0, stop_on_coverage_threshold=True)
+    cov_cfg = CoverageConfig()
     mot_cfg = MotionConfig(max_pose_age_s=5.5)
     coord = HW5BehaviorCoordinator(cov_cfg, mot_cfg, start_cm=(150.0, 150.0))
 
@@ -125,6 +125,8 @@ def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path):
     blackout_until = 0.0
     saw_spin = False
     saw_recovery = False
+    saw_cleanup = False
+    min_wall_clearance_cm = float("inf")
 
     def observe(blind=False):
         dets = simulate_apriltag_observations(tuple(true_pose), true_landmarks, slam.extrinsics, rng, blind=blind)
@@ -159,6 +161,19 @@ def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path):
             saw_spin = True
         if coord.state == HW5State.LOCALIZATION_RECOVERY:
             saw_recovery = True
+        if coord.state in (HW5State.CLEANUP_ORIENT, HW5State.CLEANUP_DRIVE):
+            saw_cleanup = True
+        corners = coord.boundary_monitor.footprint_corners(
+            true_pose[0] * 100.0, true_pose[1] * 100.0, true_pose[2]
+        )
+        for cx_cm, cy_cm in corners:
+            min_wall_clearance_cm = min(
+                min_wall_clearance_cm,
+                cx_cm,
+                cov_cfg.workspace_width_cm - cx_cm,
+                cy_cm,
+                cov_cfg.workspace_height_cm - cy_cm,
+            )
 
         # Inject a 4.5s localization blackout mid-coverage to test stop + recovery
         if (
@@ -232,10 +247,15 @@ def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path):
     assert saw_spin, "Did not execute initial 360-degree rotation!"
     assert saw_recovery, "Did not trigger localization recovery on blackout!"
     assert coord.state == HW5State.COMPLETED, f"Expected COMPLETED, got {coord.state} ({coord.stop_reason})"
+    assert coord.spiral_end_reachable_pct is not None, "Expected spiral_end_reachable_pct to be recorded"
+    assert saw_cleanup or coord.tracker.reachable_coverage_percentage >= cov_cfg.cleanup_target_reachable_pct, (
+        "Expected post-spiral cleanup phase or >=97% reachable coverage"
+    )
+    assert min_wall_clearance_cm >= 4.0, f"Wall clearance dropped too low: {min_wall_clearance_cm:.2f} cm"
     assert ("36h11", 1) in slam.ekf.landmarks and ("41h12", 1) in slam.ekf.landmarks, \
         "Overlapping ID=1 tags across 36h11 and 41h12 were not distinguished!"
     assert coord.tracker.coverage_percentage >= 79.0, f"Low coverage: {coord.tracker.coverage_percentage}"
-    assert coord.tracker.reachable_coverage_percentage >= 92.0, f"Low reachable coverage: {coord.tracker.reachable_coverage_percentage}"
+    assert coord.tracker.reachable_coverage_percentage >= 94.0, f"Low reachable coverage: {coord.tracker.reachable_coverage_percentage}"
 
     # Write outputs & render plots
     with open(out_dir / "hw5_trajectory.csv", "w", encoding="utf-8") as f:
@@ -264,6 +284,9 @@ def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path):
         "final_state": coord.state.value,
         "coverage_pct": round(coord.tracker.coverage_percentage, 2),
         "reachable_coverage_pct": round(coord.tracker.reachable_coverage_percentage, 2),
+        "spiral_end_coverage_pct": coord.spiral_end_coverage_pct,
+        "spiral_end_reachable_pct": coord.spiral_end_reachable_pct,
+        "cleanup_targets_visited": coord.cleanup_targets_visited,
         "observed_landmarks": coord.observed_landmarks,
         "recovery_attempts": coord.recovery_attempts,
         "guarantee_analysis": guarantee,
@@ -275,13 +298,113 @@ def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path):
 
     print(
         f"[PASS] Closed-loop sim (surveyed={surveyed_mode}): state={coord.state.value}, "
-        f"cov={coord.tracker.coverage_percentage:.1f}% (reachable={coord.tracker.reachable_coverage_percentage:.1f}%), "
+        f"spiral_end={coord.spiral_end_coverage_pct}% (reach={coord.spiral_end_reachable_pct}%), "
+        f"final_cov={coord.tracker.coverage_percentage:.1f}% (reachable={coord.tracker.reachable_coverage_percentage:.1f}%), "
+        f"cleanup_targets={coord.cleanup_targets_visited}, min_wall_clear={min_wall_clearance_cm:.2f}cm, "
         f"landmarks={coord.observed_landmarks}/12, recovery_triggered={saw_recovery}, plots={map_png.name}"
+    )
+
+
+def check_cleanup_revisit():
+    """Verify post-spiral missed-spot cleanup enters CLEANUP states and covers missed patches."""
+    cov_cfg = CoverageConfig(cleanup_enabled=True, cleanup_target_reachable_pct=97.0, max_cleanup_targets=5)
+    mot_cfg = MotionConfig(max_pose_age_s=5.5)
+    coord = HW5BehaviorCoordinator(cov_cfg, mot_cfg, start_cm=(150.0, 150.0))
+
+    # Populate spiral waypoints and pre-mark all reachable cells covered except a 25x25 cm missed patch
+    pose = [1.595, 1.50, 0.0]
+    t = 10.0
+    coord.update_slam_state(
+        x_m=pose[0],
+        y_m=pose[1],
+        yaw_rad=pose[2],
+        sigma_pos_m=0.02,
+        sigma_theta_rad=0.02,
+        pose_initialized=True,
+        surveyed=True,
+        observed_landmarks=6,
+        total_visual_updates=10,
+        now_s=t,
+    )
+    coord.state = HW5State.PLAN_SPIRAL
+    coord._step_plan_spiral(t)
+
+    missed_patch = (
+        (coord.tracker.grid_x >= 60.0)
+        & (coord.tracker.grid_x <= 120.0)
+        & (coord.tracker.grid_y >= 60.0)
+        & (coord.tracker.grid_y <= 120.0)
+    )
+    coord.tracker.covered = coord.tracker.reachable_mask & (~missed_patch)
+    initial_reach = coord.tracker.reachable_coverage_percentage
+    assert initial_reach < 97.0, f"Expected missed patch to drop reachable coverage, got {initial_reach}"
+
+    # Simulate finishing the last spiral waypoint and stepping through cleanup
+    coord.current_wp_idx = len(coord.waypoints)
+    saw_cleanup_orient = False
+    saw_cleanup_drive = False
+    min_wall_clear = float("inf")
+    vis_updates = 10
+
+    for _ in range(200):
+        directive = coord.step(t)
+        if coord.state == HW5State.CLEANUP_ORIENT:
+            saw_cleanup_orient = True
+        if coord.state == HW5State.CLEANUP_DRIVE:
+            saw_cleanup_drive = True
+        corners = coord.boundary_monitor.footprint_corners(pose[0] * 100.0, pose[1] * 100.0, pose[2])
+        for cx_cm, cy_cm in corners:
+            min_wall_clear = min(
+                min_wall_clear,
+                cx_cm,
+                cov_cfg.workspace_width_cm - cx_cm,
+                cy_cm,
+                cov_cfg.workspace_height_cm - cy_cm,
+            )
+
+        if directive.action in ("DONE", "STOP"):
+            break
+        elif directive.action == "WAIT":
+            t += 0.2
+        elif directive.action == "TURN":
+            cx = pose[0] - 0.095 * math.cos(pose[2])
+            cy = pose[1] - 0.095 * math.sin(pose[2])
+            pose[2] = wrap_angle(pose[2] + directive.value)
+            pose[0] = cx + 0.095 * math.cos(pose[2])
+            pose[1] = cy + 0.095 * math.sin(pose[2])
+            t += 1.0
+        elif directive.action == "DRIVE":
+            pose[0] += directive.value * math.cos(pose[2])
+            pose[1] += directive.value * math.sin(pose[2])
+            t += 1.2
+        vis_updates += 1
+        coord.update_slam_state(
+            x_m=pose[0],
+            y_m=pose[1],
+            yaw_rad=pose[2],
+            sigma_pos_m=0.02,
+            sigma_theta_rad=0.02,
+            pose_initialized=True,
+            surveyed=True,
+            observed_landmarks=6,
+            total_visual_updates=vis_updates,
+            now_s=t,
+        )
+
+    assert saw_cleanup_orient and saw_cleanup_drive, "Cleanup orient/drive states were not exercised!"
+    assert coord.state == HW5State.COMPLETED, f"Expected COMPLETED, got {coord.state} ({coord.stop_reason})"
+    assert coord.cleanup_targets_visited >= 1, "Expected at least 1 cleanup target visited"
+    assert coord.tracker.reachable_coverage_percentage > initial_reach + 1.0, "Cleanup did not increase coverage!"
+    assert min_wall_clear >= 5.0, f"Cleanup violated 5cm wall margin: {min_wall_clear:.2f}cm"
+    print(
+        f"[PASS] Cleanup revisit: {initial_reach:.1f}% -> {coord.tracker.reachable_coverage_percentage:.1f}% reachable "
+        f"(targets={coord.cleanup_targets_visited}, min_wall_clear={min_wall_clear:.2f}cm)"
     )
 
 
 def main():
     check_syntax()
+    check_cleanup_revisit()
     with tempfile.TemporaryDirectory(prefix="hw5_val_") as tmp:
         tmp_path = Path(tmp)
         d1 = tmp_path / "unsurveyed"

@@ -27,16 +27,22 @@
       # Set spacing_cm > 0 to override (effective_width_cm - overlap_cm)
       spacing_cm: 0.0
       # Extra clearance beyond robot geometric-center turn radius (12.42 cm)
-      # Includes +3 cm extra wall buffer (4.0 + 3.0 = 7.0 cm)
-      boundary_buffer_cm: 7.0
+      # Includes +5 cm extra wall buffer (4.0 + 5.0 = 9.0 cm)
+      boundary_buffer_cm: 9.0
+      # Minimum hard safety clearance (cm) maintained between robot footprint and walls
+      hard_wall_margin_cm: 5.0
       # Whether to physically drive to configured center before 360 spin if off by > center_tolerance_m
       confirm_center_move: true
       center_tolerance_m: 0.20
 
     coverage:
       cell_size_cm: 5.0
-      completion_threshold_pct: 84.0
+      completion_threshold_pct: 82.0
       stop_on_coverage_threshold: true
+      # Extra credit: after finishing the spiral, revisit missed reachable spots
+      cleanup_enabled: true
+      cleanup_target_reachable_pct: 97.0
+      max_cleanup_targets: 15
 
     # =========================================================================
     # HW3 EKF-SLAM & Localization Reliability Configuration
