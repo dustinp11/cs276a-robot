@@ -138,12 +138,15 @@ class BoundaryMonitor:
         c = math.cos(theta_rad)
         s = math.sin(theta_rad)
 
-        # If already inside the safety margin (cur_clear < m), only allow forward motion
-        # that moves meaningfully inward away from the violated boundary (not scraping along it).
+        # If already inside the safety margin (cur_clear < m):
+        # - Near the physical wall (< 5 cm), require a steep inward escape (>= 0.35 * d_probe).
+        # - Inside the wider virtual sweep buffer (>= 5 cm), permit non-worsening / inward motion
+        #   so corner transitions can still align and run along the perimeter leg.
         if cur_clear < m:
             d_probe = min(4.0, float(desired_dist_cm))
             probe_clear = self.min_wall_clearance_cm(x_cam_cm + d_probe * c, y_cam_cm + d_probe * s, theta_rad)
-            if probe_clear < cur_clear + max(0.05, 0.35 * d_probe):
+            min_gain = max(0.05, 0.35 * d_probe) if cur_clear < 5.0 else -0.02
+            if probe_clear < cur_clear + min_gain:
                 return 0.0
             best_d = 0.0
             n_steps = 20

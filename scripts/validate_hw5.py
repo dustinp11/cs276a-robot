@@ -471,6 +471,15 @@ def check_rotate_until_tag_recovery():
     # Even before 3.5s expires, next step must NOT drive blind without seeing a tag
     d_lost = coord.step(t_cur + 1.5)
     assert d_lost.action == "RECOVER" and coord.state == HW5State.LOCALIZATION_RECOVERY
+
+    # 3. Recover at bottom-left corner slightly below y=20cm virtual buffer and confirm it drives WP 2 (not skip to WP 3)
+    coord.current_wp_idx = 2
+    coord.update_slam_state(0.4387, 0.2577, math.radians(1.14), 0.04, 0.03, True, True, 12, vis + 1, t_cur + 2.0)
+    assert coord.step(t_cur + 2.1).action == "WAIT"  # leaves LOCALIZATION_RECOVERY
+    d_wp2 = coord.step(t_cur + 2.2)
+    assert d_wp2.action == "DRIVE" and coord.current_wp_idx == 2, (
+        f"Expected DRIVE along bottom edge WP 2, got {d_wp2.action} at WP {coord.current_wp_idx}"
+    )
     print("[PASS] Rotate-in-place tag recovery & HW4-safe motion parameters verified.")
 
 
