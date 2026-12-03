@@ -698,7 +698,7 @@ class HW5BehaviorCoordinator:
         return directive
 
     def _step_coverage(self, now_s: float) -> MotionDirective:
-        # 1. Immediate stop once target sweep zone coverage reaches configured threshold (default 90%)
+        # 1. Immediate stop once target sweep zone coverage reaches configured threshold (default 85%)
         if self._sweep_target_met():
             return self._complete_sweep_target(now_s)
 
@@ -875,7 +875,7 @@ class HW5ControlNode(Node):
         self.declare_parameter("spiral.confirm_center_move", True)
         self.declare_parameter("spiral.center_tolerance_m", 0.20)
         self.declare_parameter("coverage.cell_size_cm", 5.0)
-        self.declare_parameter("coverage.completion_threshold_pct", 90.0)
+        self.declare_parameter("coverage.completion_threshold_pct", 85.0)
         self.declare_parameter("coverage.stop_on_coverage_threshold", True)
         self.declare_parameter("coverage.cleanup_enabled", True)
         self.declare_parameter("coverage.cleanup_target_reachable_pct", 97.0)
