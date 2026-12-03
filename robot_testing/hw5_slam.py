@@ -89,10 +89,11 @@ class HW5SlamEngine:
     def __init__(
         self,
         landmarks_config_path: Optional[str] = None,
-        start_pose_cm: Tuple[float, float, float] = (150.0, 150.0, 0.0),
+        start_pose_cm: Tuple[float, float, float] = (150.0, 150.0, math.pi / 2.0),
         camera_offset_from_center_m: float = 0.095,
         motion_prediction_source: str = "cmd_vel",
         use_cmd_vel_fallback: bool = True,
+        use_known_start_pose: bool = True,
         surveyed_landmark_sigma_m: float = 0.05,
         vo_process_noise: Tuple[float, float, float] = (0.03, 0.03, 0.04),
         cmd_process_noise: Tuple[float, float, float] = (0.15, 0.05, 0.20),
@@ -128,13 +129,19 @@ class HW5SlamEngine:
         self.camera_offset_from_center_m = float(camera_offset_from_center_m)
         self.motion_prediction_source = motion_prediction_source
         self.use_cmd_vel_fallback = use_cmd_vel_fallback
+        self.use_known_start_pose = bool(use_known_start_pose)
         self.surveyed_landmark_sigma_m = float(surveyed_landmark_sigma_m)
 
         self.surveyed_landmarks: Dict[Tuple[str, int], Landmark] = {}
         self.configured_landmarks_meta: List[dict] = list(self.config_data.get("landmarks", []))
         self._parse_surveyed_landmarks()
 
-        initial_sigma = (0.30, 0.30, 0.50) if self.surveyed else (0.02, 0.02, 0.03)
+        if not self.surveyed:
+            initial_sigma = (0.02, 0.02, 0.03)
+        elif self.use_known_start_pose:
+            initial_sigma = (0.04, 0.04, 0.08)
+        else:
+            initial_sigma = (0.30, 0.30, 0.50)
         self.ekf = EkfSlam(
             initial_robot_pose=self.configured_start_pose,
             initial_robot_sigma=initial_sigma,
@@ -154,7 +161,7 @@ class HW5SlamEngine:
                     float(lm.map_transform[1, 3]),
                     sigma_m=self.surveyed_landmark_sigma_m,
                 )
-            self.pose_initialized = False
+            self.pose_initialized = self.use_known_start_pose
         else:
             self.pose_initialized = True
 
@@ -173,7 +180,7 @@ class HW5SlamEngine:
             "surveyed": False,
             "map_frame": "map",
             "camera_frame": "camera_frame",
-            "initial_robot_pose_cm": {"x_cm": 150.0, "y_cm": 150.0, "yaw_deg": 0.0},
+            "initial_robot_pose_cm": {"x_cm": 150.0, "y_cm": 150.0, "yaw_deg": 90.0},
             "camera_mount": {"x_m": 0.0, "y_m": 0.0, "z_m": 0.2, "roll_deg": 0.0, "pitch_deg": 0.0, "yaw_deg": 0.0},
             "quality": {},
             "landmarks": [],
@@ -471,10 +478,11 @@ class HW5SlamNode(Node):
         self.declare_parameter("landmarks_file", default_landmarks)
         self.declare_parameter("workspace.start_x_cm", 150.0)
         self.declare_parameter("workspace.start_y_cm", 150.0)
-        self.declare_parameter("workspace.start_yaw_deg", 0.0)
+        self.declare_parameter("workspace.start_yaw_deg", 90.0)
         self.declare_parameter("robot.camera_offset_from_center_cm", 9.5)
         self.declare_parameter("slam.motion_prediction_source", "cmd_vel")
         self.declare_parameter("slam.use_cmd_vel_fallback", True)
+        self.declare_parameter("slam.use_known_start_pose", True)
         self.declare_parameter("slam.surveyed_landmark_sigma_m", 0.05)
         self.declare_parameter("slam.mahalanobis_gate_chi2", 13.82)
         self.declare_parameter("slam.vo_sigma_x_m", 0.03)
@@ -499,6 +507,7 @@ class HW5SlamNode(Node):
             camera_offset_from_center_m=float(self.get_parameter("robot.camera_offset_from_center_cm").value) / 100.0,
             motion_prediction_source=str(self.get_parameter("slam.motion_prediction_source").value),
             use_cmd_vel_fallback=bool(self.get_parameter("slam.use_cmd_vel_fallback").value),
+            use_known_start_pose=bool(self.get_parameter("slam.use_known_start_pose").value),
             surveyed_landmark_sigma_m=float(self.get_parameter("slam.surveyed_landmark_sigma_m").value),
             vo_process_noise=(
                 float(self.get_parameter("slam.vo_sigma_x_m").value),

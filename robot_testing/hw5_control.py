@@ -88,6 +88,7 @@ class HW5BehaviorCoordinator:
         coverage_cfg: CoverageConfig,
         motion_cfg: MotionConfig,
         start_cm: Tuple[float, float] = (150.0, 150.0),
+        start_yaw_rad: float = math.pi / 2.0,
     ):
         self.coverage_cfg = coverage_cfg
         self.motion_cfg = motion_cfg
@@ -106,7 +107,7 @@ class HW5BehaviorCoordinator:
         self.surveyed = False
         self.current_x_m = start_cm[0] / 100.0
         self.current_y_m = start_cm[1] / 100.0
-        self.current_yaw_rad = 0.0
+        self.current_yaw_rad = wrap_angle(start_yaw_rad)
         self.sigma_pos_m = 0.0
         self.sigma_theta_rad = 0.0
         self.observed_landmarks = 0
@@ -739,9 +740,14 @@ class HW5ControlNode(Node):
     def __init__(self, node_name: str = "hw5_control"):
         super().__init__(node_name)
         self._declare_parameters()
-        coverage_cfg, motion_cfg, start_cm, output_dir, log_interval_s = self._load_configs()
+        coverage_cfg, motion_cfg, start_cm, start_yaw_rad, output_dir, log_interval_s = self._load_configs()
 
-        self.coordinator = HW5BehaviorCoordinator(coverage_cfg, motion_cfg, start_cm=start_cm)
+        self.coordinator = HW5BehaviorCoordinator(
+            coverage_cfg,
+            motion_cfg,
+            start_cm=start_cm,
+            start_yaw_rad=start_yaw_rad,
+        )
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.landmarks_file = str(self.get_parameter("landmarks_file").value)
@@ -794,6 +800,7 @@ class HW5ControlNode(Node):
         self.declare_parameter("workspace.center_y_cm", 150.0)
         self.declare_parameter("workspace.start_x_cm", 150.0)
         self.declare_parameter("workspace.start_y_cm", 150.0)
+        self.declare_parameter("workspace.start_yaw_deg", 90.0)
         self.declare_parameter("robot.width_cm", 16.0)
         self.declare_parameter("robot.length_cm", 19.0)
         self.declare_parameter("robot.camera_offset_from_center_cm", 9.5)
@@ -830,7 +837,7 @@ class HW5ControlNode(Node):
         self.declare_parameter("output.output_dir", "hw5_results")
         self.declare_parameter("output.log_interval_s", 1.0)
 
-    def _load_configs(self) -> Tuple[CoverageConfig, MotionConfig, Tuple[float, float], str, float]:
+    def _load_configs(self) -> Tuple[CoverageConfig, MotionConfig, Tuple[float, float], float, str, float]:
         cov_cfg = CoverageConfig(
             workspace_width_cm=float(self.get_parameter("workspace.width_cm").value),
             workspace_height_cm=float(self.get_parameter("workspace.height_cm").value),
@@ -876,9 +883,10 @@ class HW5ControlNode(Node):
             float(self.get_parameter("workspace.start_x_cm").value),
             float(self.get_parameter("workspace.start_y_cm").value),
         )
+        start_yaw_rad = math.radians(float(self.get_parameter("workspace.start_yaw_deg").value))
         output_dir = str(self.get_parameter("output.output_dir").value)
         log_interval_s = float(self.get_parameter("output.log_interval_s").value)
-        return cov_cfg, mot_cfg, start_cm, output_dir, log_interval_s
+        return cov_cfg, mot_cfg, start_cm, start_yaw_rad, output_dir, log_interval_s
 
     def on_visual_pose(self, msg: PoseStamped):
         px = float(msg.pose.position.x)

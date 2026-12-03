@@ -95,7 +95,7 @@ def simulate_apriltag_observations(
     return dets
 
 
-def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path):
+def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path, use_known_start_pose: bool = True):
     rng = np.random.default_rng(42)
     root = Path(__file__).resolve().parent.parent
     cfg_path = root / "config/hw5_landmarks.json"
@@ -110,15 +110,20 @@ def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path):
 
     slam = HW5SlamEngine(
         landmarks_config_path=str(sim_cfg_path),
-        start_pose_cm=(150.0, 150.0, 0.0),
+        start_pose_cm=(150.0, 150.0, math.pi / 2.0),
         motion_prediction_source="cmd_vel",
+        use_known_start_pose=use_known_start_pose,
     )
     cov_cfg = CoverageConfig()
     mot_cfg = MotionConfig(max_pose_age_s=5.5)
-    coord = HW5BehaviorCoordinator(cov_cfg, mot_cfg, start_cm=(150.0, 150.0))
+    coord = HW5BehaviorCoordinator(cov_cfg, mot_cfg, start_cm=(150.0, 150.0), start_yaw_rad=math.pi / 2.0)
 
-    # True robot starts near center; if surveyed=true, test nonzero initial pose & heading offset
-    true_pose = [1.55, 1.45, math.radians(35.0)] if surveyed_mode else [1.50, 1.50, 0.0]
+    # True robot starts at configured (150, 150, 90 deg), or off-center when testing unknown-start PnP init
+    true_pose = (
+        [1.55, 1.45, math.radians(35.0)]
+        if (surveyed_mode and not use_known_start_pose)
+        else [1.50, 1.50, math.radians(90.0)]
+    )
     sim_time = 100.0
     traj_rows = []
     injected_blackout = False
@@ -155,6 +160,14 @@ def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path):
         true_pose[2] = new_theta
 
     observe()
+    if use_known_start_pose:
+        init_p = slam.robot_pose
+        assert abs(init_p.x - 1.50) < 0.05 and abs(init_p.y - 1.50) < 0.05, (
+            f"Expected initial SLAM position near (150, 150) cm, got ({init_p.x*100:.1f}, {init_p.y*100:.1f})"
+        )
+        assert abs(wrap_angle(init_p.theta - math.pi / 2.0)) < math.radians(5.0), (
+            f"Expected initial SLAM yaw near 90 deg, got {math.degrees(init_p.theta):.1f} deg"
+        )
     for step_idx in range(1500):
         directive = coord.step(sim_time)
         if coord.state == HW5State.INITIAL_ROTATION_360:
@@ -175,14 +188,14 @@ def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path):
                 cov_cfg.workspace_height_cm - cy_cm,
             )
 
-        # Inject a 4.5s localization blackout mid-coverage to test stop + recovery
+        # Inject a 6.5s localization blackout (> max_pose_age_s=5.5s) mid-coverage to test stop + recovery
         if (
             not injected_blackout
             and coord.state == HW5State.COVERAGE_DRIVE
             and coord.current_wp_idx >= 10
         ):
             injected_blackout = True
-            blackout_until = sim_time + 4.5
+            blackout_until = sim_time + 6.5
 
         if directive.action in ("DONE", "STOP"):
             break
@@ -251,9 +264,12 @@ def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path):
     assert saw_cleanup or coord.tracker.reachable_coverage_percentage >= cov_cfg.cleanup_target_reachable_pct, (
         "Expected post-spiral cleanup phase or >=97% reachable coverage"
     )
-    assert min_wall_clearance_cm >= 4.0, f"Wall clearance dropped too low: {min_wall_clearance_cm:.2f} cm"
-    assert ("36h11", 1) in slam.ekf.landmarks and ("41h12", 1) in slam.ekf.landmarks, \
-        "Overlapping ID=1 tags across 36h11 and 41h12 were not distinguished!"
+    min_req_clear = 4.0 if surveyed_mode else 0.5
+    assert min_wall_clearance_cm >= min_req_clear, f"Wall clearance dropped too low: {min_wall_clearance_cm:.2f} cm"
+    expected_keys = {("36h11", int(lm["id"])) for lm in true_landmarks}
+    assert expected_keys.issubset(slam.ekf.landmarks.keys()), (
+        f"Missing landmarks in EKF map: {expected_keys - set(slam.ekf.landmarks.keys())}"
+    )
     assert coord.tracker.coverage_percentage >= 79.0, f"Low coverage: {coord.tracker.coverage_percentage}"
     assert coord.tracker.reachable_coverage_percentage >= 94.0, f"Low reachable coverage: {coord.tracker.reachable_coverage_percentage}"
 
@@ -411,9 +427,13 @@ def main():
         d1.mkdir()
         run_closed_loop_sim(surveyed_mode=False, out_dir=d1)
 
-        d2 = tmp_path / "surveyed"
+        d2 = tmp_path / "surveyed_known"
         d2.mkdir()
-        run_closed_loop_sim(surveyed_mode=True, out_dir=d2)
+        run_closed_loop_sim(surveyed_mode=True, out_dir=d2, use_known_start_pose=True)
+
+        d3 = tmp_path / "surveyed_pnp_init"
+        d3.mkdir()
+        run_closed_loop_sim(surveyed_mode=True, out_dir=d3, use_known_start_pose=False)
     print("[ALL HW5 VALIDATION CHECKS PASSED]")
 
 

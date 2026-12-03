@@ -137,30 +137,37 @@ class BoundaryMonitor:
         c = math.cos(theta_rad)
         s = math.sin(theta_rad)
 
-        # If already below hard boundary (cur_clear < 0.5), permit forward motion only if it escapes inward
-        if cur_clear < 0.5:
+        # If already inside the safety margin (cur_clear < m), only allow forward motion
+        # that actively moves away from the violated boundary without eroding clearance further.
+        if cur_clear < m:
+            d_probe = min(4.0, float(desired_dist_cm))
+            probe_clear = self.min_wall_clearance_cm(x_cam_cm + d_probe * c, y_cam_cm + d_probe * s, theta_rad)
+            if probe_clear <= cur_clear + 0.05:
+                return 0.0
             best_d = 0.0
-            for frac in (1.0, 0.75, 0.5, 0.25):
-                d_try = desired_dist_cm * frac
-                end_clear = self.min_wall_clearance_cm(x_cam_cm + d_try * c, y_cam_cm + d_try * s, theta_rad)
-                if end_clear >= m or end_clear > cur_clear + 0.05:
+            n_steps = 20
+            for i in range(1, n_steps + 1):
+                d_try = float(desired_dist_cm) * (i / n_steps)
+                c_try = self.min_wall_clearance_cm(x_cam_cm + d_try * c, y_cam_cm + d_try * s, theta_rad)
+                req_clear = m if best_d > 0.0 and self.min_wall_clearance_cm(x_cam_cm + best_d * c, y_cam_cm + best_d * s, theta_rad) >= m else cur_clear
+                if c_try >= req_clear:
                     best_d = d_try
+                else:
                     break
             return float(best_d)
 
-        effective_margin = min(m, max(0.5, cur_clear - 1.5))
         if self.is_within_workspace(
             x_cam_cm + desired_dist_cm * c,
             y_cam_cm + desired_dist_cm * s,
             theta_rad,
-            margin_cm=effective_margin,
+            margin_cm=m,
         ):
             return float(desired_dist_cm)
 
         lo, hi = 0.0, float(desired_dist_cm)
         for _ in range(20):
             mid = 0.5 * (lo + hi)
-            if self.is_within_workspace(x_cam_cm + mid * c, y_cam_cm + mid * s, theta_rad, margin_cm=effective_margin):
+            if self.is_within_workspace(x_cam_cm + mid * c, y_cam_cm + mid * s, theta_rad, margin_cm=m):
                 lo = mid
             else:
                 hi = mid

@@ -10,7 +10,7 @@
       center_y_cm: 150.0
       start_x_cm: 150.0
       start_y_cm: 150.0
-      start_yaw_deg: 0.0
+      start_yaw_deg: 90.0
 
     robot:
       width_cm: 16.0
@@ -50,6 +50,7 @@
     slam:
       motion_prediction_source: "cmd_vel"
       use_cmd_vel_fallback: true
+      use_known_start_pose: true
       surveyed_landmark_sigma_m: 0.05
       min_landmarks_for_init: 2
       min_visual_updates_for_init: 3
