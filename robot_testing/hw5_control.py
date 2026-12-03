@@ -563,6 +563,15 @@ class HW5BehaviorCoordinator:
             )
 
         desired_step_cm = min(dist, self.motion_cfg.max_forward_step_m) * 100.0
+        wall_room_cm = self.boundary_monitor.safe_forward_distance_cm(
+            self.current_x_m * 100.0,
+            self.current_y_m * 100.0,
+            self.current_yaw_rad,
+            60.0,
+            margin_cm=self.coverage_cfg.hard_wall_margin_cm,
+        )
+        if 20.0 < wall_room_cm < 58.0:
+            desired_step_cm = min(desired_step_cm, max(20.0, wall_room_cm * 0.65))
         safe_step_cm = self.boundary_monitor.safe_forward_distance_cm(
             self.current_x_m * 100.0,
             self.current_y_m * 100.0,
@@ -1014,11 +1023,12 @@ class HW5ControlNode(Node):
 
         self.stop_robot()
         stop_time = time.monotonic()
+        post_drain_time = stop_time + 0.45
         time.sleep(self.coordinator.motion_cfg.settle_time_s)
         wait_deadline = time.monotonic() + 1.2
         while time.monotonic() < wait_deadline and self.running and rclpy.ok():
             with self.lock:
-                if self.coordinator.last_visual_time_s >= stop_time:
+                if self.coordinator.last_visual_time_s >= post_drain_time:
                     break
             time.sleep(0.05)
 
@@ -1039,11 +1049,12 @@ class HW5ControlNode(Node):
 
         self.stop_robot()
         stop_time = time.monotonic()
+        post_drain_time = stop_time + 0.45
         time.sleep(self.coordinator.motion_cfg.settle_time_s)
         wait_deadline = time.monotonic() + 1.2
         while time.monotonic() < wait_deadline and self.running and rclpy.ok():
             with self.lock:
-                if self.coordinator.last_visual_time_s >= stop_time:
+                if self.coordinator.last_visual_time_s >= post_drain_time:
                     break
             time.sleep(0.05)
 

@@ -538,6 +538,8 @@ class HW5SlamNode(Node):
         self.last_cmd_time = time.monotonic()
         self.last_cmd_v = 0.0
         self.last_cmd_omega = 0.0
+        self.last_motion_mono = 0.0
+        self.motion_start_mono = 0.0
 
         self.tf_buffer = Buffer(node=self)
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -608,6 +610,9 @@ class HW5SlamNode(Node):
                 for frame in frame_candidates:
                     try:
                         tf = self.tf_buffer.lookup_transform(cam, frame, st)
+                        tf_stamp_ns = int(tf.header.stamp.sec) * 10**9 + int(tf.header.stamp.nanosec)
+                        if stamp_ns > 0 and tf_stamp_ns > 0 and abs(stamp_ns - tf_stamp_ns) > 350_000_000:
+                            continue
                         t = tf.transform.translation
                         q = tf.transform.rotation
                         return quaternion_transform((t.x, t.y, t.z), (q.x, q.y, q.z, q.w))
@@ -623,13 +628,31 @@ class HW5SlamNode(Node):
             # Predict using the previously active velocity over the elapsed dt
             if abs(self.last_cmd_v) > 1e-5 or abs(self.last_cmd_omega) > 1e-5:
                 self.engine.predict_cmd_vel(self.last_cmd_v, self.last_cmd_omega, dt)
-            self.last_cmd_v = float(msg.linear.x)
-            self.last_cmd_omega = float(msg.angular.z)
+            new_v = float(msg.linear.x)
+            new_w = float(msg.angular.z)
+            was_moving = abs(self.last_cmd_v) > 1e-4 or abs(self.last_cmd_omega) > 1e-4
+            is_moving = abs(new_v) > 1e-4 or abs(new_w) > 1e-4
+            if is_moving:
+                if not was_moving:
+                    self.motion_start_mono = now
+                self.last_motion_mono = now
+            elif was_moving:
+                self.last_motion_mono = now
+            self.last_cmd_v = new_v
+            self.last_cmd_omega = new_w
 
     def on_detections(self, msg: AprilTagDetectionArray):
         stamp = msg.header.stamp
         stamp_ns = int(stamp.sec) * 10**9 + int(stamp.nanosec)
         stamp_s = float(stamp.sec) + float(stamp.nanosec) * 1e-9
+
+        now_mono = time.monotonic()
+        with self.lock:
+            moving = abs(self.last_cmd_v) > 1e-4 or abs(self.last_cmd_omega) > 1e-4
+            draining = (now_mono - self.last_motion_mono) < 0.40
+            if (moving or draining) and (now_mono - self.motion_start_mono) < 2.5:
+                return
+
         cam_frame = msg.header.frame_id or self.engine.camera_frame
 
         det_inputs: List[DetectionInput] = []
