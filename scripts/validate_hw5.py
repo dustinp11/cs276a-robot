@@ -260,9 +260,9 @@ def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path, use_known_start_pose
     assert saw_spin, "Did not execute initial 360-degree rotation!"
     assert saw_recovery, "Did not trigger localization recovery on blackout!"
     assert coord.state == HW5State.COMPLETED, f"Expected COMPLETED, got {coord.state} ({coord.stop_reason})"
-    assert coord.tracker.sweep_zone_coverage_percentage >= cov_cfg.completion_threshold_pct or (
+    assert coord.tracker.reachable_coverage_percentage >= cov_cfg.completion_threshold_pct or (
         saw_cleanup and coord.tracker.reachable_coverage_percentage >= 94.0
-    ), f"Expected >= {cov_cfg.completion_threshold_pct}% sweep zone coverage or completed cleanup"
+    ), f"Expected >= {cov_cfg.completion_threshold_pct}% reachable coverage or completed cleanup"
     min_req_clear = 15.0 if surveyed_mode else 14.0
     assert min_wall_clearance_cm >= min_req_clear, f"Wall clearance dropped too low: {min_wall_clearance_cm:.2f} cm"
     expected_keys = {("36h11", int(lm["id"])) for lm in true_landmarks}
@@ -281,8 +281,8 @@ def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path, use_known_start_pose
     assert coord.tracker.sweep_zone_coverage_percentage >= 85.0, (
         f"Low sweep zone coverage: {coord.tracker.sweep_zone_coverage_percentage}"
     )
-    assert coord.tracker.coverage_percentage >= 60.0, f"Low coverage: {coord.tracker.coverage_percentage}"
-    assert coord.tracker.reachable_coverage_percentage >= 88.0, f"Low reachable coverage: {coord.tracker.reachable_coverage_percentage}"
+    assert coord.tracker.coverage_percentage >= 64.0, f"Low coverage: {coord.tracker.coverage_percentage}"
+    assert coord.tracker.reachable_coverage_percentage >= 94.0, f"Low reachable coverage: {coord.tracker.reachable_coverage_percentage}"
 
     # Write outputs & render plots
     with open(out_dir / "hw5_trajectory.csv", "w", encoding="utf-8") as f:
@@ -360,13 +360,13 @@ def check_cleanup_revisit():
 
     missed_patch = (
         (coord.tracker.grid_x >= 60.0)
-        & (coord.tracker.grid_x <= 145.0)
+        & (coord.tracker.grid_x <= 125.0)
         & (coord.tracker.grid_y >= 60.0)
-        & (coord.tracker.grid_y <= 145.0)
+        & (coord.tracker.grid_y <= 125.0)
     )
     coord.tracker.covered = coord.tracker.reachable_mask & (~missed_patch)
     initial_reach = coord.tracker.reachable_coverage_percentage
-    assert initial_reach < 97.0, f"Expected missed patch to drop reachable coverage, got {initial_reach}"
+    assert initial_reach < 95.0, f"Expected missed patch to drop reachable coverage, got {initial_reach}"
 
     # Simulate finishing the last spiral waypoint and stepping through cleanup
     coord.current_wp_idx = len(coord.waypoints)

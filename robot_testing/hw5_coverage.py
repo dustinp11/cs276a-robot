@@ -34,7 +34,7 @@ class CoverageConfig:
     boundary_buffer_cm: float = 20.0
     hard_wall_margin_cm: float = 20.0
     cell_size_cm: float = 5.0
-    completion_threshold_pct: float = 85.0
+    completion_threshold_pct: float = 95.0
     stop_on_coverage_threshold: bool = True
     cleanup_enabled: bool = True
     cleanup_target_reachable_pct: float = 97.0

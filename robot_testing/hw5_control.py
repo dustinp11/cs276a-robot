@@ -433,24 +433,24 @@ class HW5BehaviorCoordinator:
         return MotionDirective("DONE", 0.0, self.state, self.stop_reason)
 
     def _sweep_target_met(self) -> bool:
-        """Return True when stop_on_coverage_threshold is enabled and target sweep zone hits threshold."""
+        """Return True when stop_on_coverage_threshold is enabled and reachable coverage hits threshold."""
         return (
             self.coverage_cfg.stop_on_coverage_threshold
-            and self.tracker.sweep_zone_coverage_percentage >= self.coverage_cfg.completion_threshold_pct
+            and self.tracker.reachable_coverage_percentage >= self.coverage_cfg.completion_threshold_pct
         )
 
     def _complete_sweep_target(self, now_s: float) -> MotionDirective:
-        """Record spiral stats if not yet saved and complete mission at sweep-zone threshold."""
+        """Record spiral stats if not yet saved and complete mission at reachable-coverage threshold."""
         if self.spiral_end_coverage_pct is None:
             self.spiral_end_coverage_pct = round(self.tracker.coverage_percentage, 2)
         if self.spiral_end_reachable_pct is None:
             self.spiral_end_reachable_pct = round(self.tracker.reachable_coverage_percentage, 2)
         return self._complete_mission(
             now_s,
-            f"Sweep zone coverage target reached: {self.tracker.sweep_zone_coverage_percentage:.1f}% >= "
+            f"Reachable coverage target reached: {self.tracker.reachable_coverage_percentage:.1f}% >= "
             f"{self.coverage_cfg.completion_threshold_pct:.1f}% "
-            f"(workspace={self.tracker.coverage_percentage:.1f}%, "
-            f"reachable={self.tracker.reachable_coverage_percentage:.1f}%)",
+            f"(sweep_zone={self.tracker.sweep_zone_coverage_percentage:.1f}%, "
+            f"workspace={self.tracker.coverage_percentage:.1f}%)",
         )
 
     def _finish_spiral_or_start_cleanup(self, now_s: float, reason_prefix: str) -> MotionDirective:
@@ -698,7 +698,7 @@ class HW5BehaviorCoordinator:
         return directive
 
     def _step_coverage(self, now_s: float) -> MotionDirective:
-        # 1. Immediate stop once target sweep zone coverage reaches configured threshold (default 85%)
+        # 1. Immediate stop once reachable coverage reaches configured threshold (default 95%)
         if self._sweep_target_met():
             return self._complete_sweep_target(now_s)
 
@@ -875,7 +875,7 @@ class HW5ControlNode(Node):
         self.declare_parameter("spiral.confirm_center_move", True)
         self.declare_parameter("spiral.center_tolerance_m", 0.20)
         self.declare_parameter("coverage.cell_size_cm", 5.0)
-        self.declare_parameter("coverage.completion_threshold_pct", 85.0)
+        self.declare_parameter("coverage.completion_threshold_pct", 95.0)
         self.declare_parameter("coverage.stop_on_coverage_threshold", True)
         self.declare_parameter("coverage.cleanup_enabled", True)
         self.declare_parameter("coverage.cleanup_target_reachable_pct", 97.0)
@@ -996,7 +996,11 @@ class HW5ControlNode(Node):
             )
 
     def stop_robot(self):
-        self.cmd_pub.publish(Twist())
+        if rclpy.ok():
+            try:
+                self.cmd_pub.publish(Twist())
+            except Exception:
+                pass
 
     def execute_turn(self, angle_rad: float):
         """Reuse HW4 safe-run calibrated rotation with damping scale & settled visual wait."""
@@ -1190,8 +1194,12 @@ class HW5ControlNode(Node):
             "yaw_deg": round(yaw_deg, 2),
             "landmarks": n_lm,
         })
-        self.state_pub.publish(st_msg)
-        self._publish_coverage_markers()
+        if rclpy.ok():
+            try:
+                self.state_pub.publish(st_msg)
+                self._publish_coverage_markers()
+            except Exception:
+                pass
 
         # Periodically persist coverage grid and summary so plots stay up to date even on Ctrl-C
         if now_s - self._last_snapshot_s >= 10.0:

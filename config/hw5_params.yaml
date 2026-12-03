@@ -38,7 +38,7 @@
 
     coverage:
       cell_size_cm: 5.0
-      completion_threshold_pct: 85.0
+      completion_threshold_pct: 95.0
       stop_on_coverage_threshold: true
       # Extra credit: after finishing the spiral, revisit missed reachable spots
       cleanup_enabled: true
