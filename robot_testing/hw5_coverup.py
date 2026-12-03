@@ -88,6 +88,17 @@ def load_prior_run_state(prior_dir: str) -> dict:
     }
 
 
+def format_coverup_seed_summary(coordinator, prior: dict, output_dir: str) -> str:
+    """Format a concise status summary string when seeding cover-up mode from a prior run."""
+    return (
+        f"HW5 Cover-Up seeded from '{prior['prior_dir']}' | start=({prior['start_x_cm']:.2f}, "
+        f"{prior['start_y_cm']:.2f} cm, {prior['start_yaw_deg']:.2f} deg) | "
+        f"reachable={coordinator.tracker.reachable_coverage_percentage:.1f}% "
+        f"(sweep_zone={coordinator.tracker.sweep_zone_coverage_percentage:.1f}%, "
+        f"uncovered_reachable={coordinator.tracker.uncovered_interior_cells()} cells) -> output='{output_dir}'"
+    )
+
+
 class HW5CoverupNode(HW5ControlNode):
     """Runs missed-spot cleanup starting in place from a prior HW5 run without re-running the spiral."""
 
@@ -124,14 +135,7 @@ class HW5CoverupNode(HW5ControlNode):
             prior["start_y_cm"],
             prior["start_yaw_rad"],
         )
-        c = self.coordinator
-        self.get_logger().info(
-            f"HW5 Cover-Up seeded from '{prior_dir}' | start=({prior['start_x_cm']:.2f}, "
-            f"{prior['start_y_cm']:.2f} cm, {prior['start_yaw_deg']:.2f} deg) | "
-            f"reachable={c.tracker.reachable_coverage_percentage:.1f}% "
-            f"(sweep_zone={c.tracker.sweep_zone_coverage_percentage:.1f}%, "
-            f"uncovered_reachable={c.tracker.uncovered_reachable_cells()} cells) -> output='{self.output_dir}'"
-        )
+        self.get_logger().info(format_coverup_seed_summary(self.coordinator, prior, str(self.output_dir)))
 
 
 def main(args=None):

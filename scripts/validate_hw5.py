@@ -20,7 +20,7 @@ from robot_testing.hw3_ekf_slam import (
     wrap_angle,
 )
 from robot_testing.hw5_control import HW5BehaviorCoordinator, HW5State, MotionConfig
-from robot_testing.hw5_coverup import load_prior_run_state
+from robot_testing.hw5_coverup import format_coverup_seed_summary, load_prior_run_state
 from robot_testing.hw5_coverage import (
     CoverageConfig,
     CoverageGuaranteeAnalyzer,
@@ -476,6 +476,8 @@ def check_coverup_resume():
         prior["start_y_cm"],
         prior["start_yaw_rad"],
     )
+    seed_summary = format_coverup_seed_summary(coord, prior, "hw5_coverup_results")
+    assert "uncovered_reachable=" in seed_summary, seed_summary
     initial_reach = coord.tracker.reachable_coverage_percentage
 
     pose = [prior["start_x_cm"] / 100.0, prior["start_y_cm"] / 100.0, prior["start_yaw_rad"]]
