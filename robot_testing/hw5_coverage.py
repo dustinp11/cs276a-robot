@@ -233,7 +233,7 @@ class SquareSpiralPlanner:
         self,
         start_camera_pose_cm: Optional[Tuple[float, float, float]] = None,
     ) -> List[SpiralWaypoint]:
-        """Start at center, head to bottom-left sweep corner, and spiral inward to center."""
+        """Start at center, drive straight to top-edge center, turn 90 deg, and spiral inward."""
         sx_min, sx_max, sy_min, sy_max = self.safe_center_bounds_cm()
         spacing = self.config.resolved_spacing_cm
 
@@ -259,29 +259,29 @@ class SquareSpiralPlanner:
             )
         ]
 
-        # Transit leg: center -> bottom-left corner of safe sweep bounds
-        cx, cy = sx_min, sy_min
-        dx_bl, dy_bl = cx - start_cx, cy - start_cy
-        dist_bl = math.hypot(dx_bl, dy_bl)
-        heading_bl = math.atan2(dy_bl, dx_bl) if dist_bl > 1e-3 else 0.0
-        cam_bl_x, cam_bl_y = self.center_to_camera(cx, cy, heading_bl)
+        # Transit leg: drive straight ahead (+Y) from center to top-edge center of safe sweep bounds
+        cx, cy = start_cx, sy_max
+        dx_top, dy_top = cx - start_cx, cy - start_cy
+        dist_top = math.hypot(dx_top, dy_top)
+        heading_top = math.atan2(dy_top, dx_top) if dist_top > 1e-3 else math.pi / 2.0
+        cam_top_x, cam_top_y = self.center_to_camera(cx, cy, heading_top)
         waypoints.append(
             SpiralWaypoint(
                 index=len(waypoints),
-                x_cm=cam_bl_x,
-                y_cm=cam_bl_y,
+                x_cm=cam_top_x,
+                y_cm=cam_top_y,
                 center_x_cm=cx,
                 center_y_cm=cy,
-                heading_rad=heading_bl,
+                heading_rad=heading_top,
                 leg_index=1,
-                description=f"Transit to Bottom-Left Corner ({dist_bl:.1f} cm)",
+                description=f"Transit to Top-Edge Center ({dist_top:.1f} cm)",
             )
         )
 
-        # Shrinking bounds for inward CW/CCW spiral starting from bottom-left: +X, +Y, -X, -Y
+        # Turn 90 deg CCW (-X, West) and spiral inward CCW: -X -> -Y -> +X -> +Y
         bx_min, bx_max = sx_min, sx_max
         by_min, by_max = sy_min, sy_max
-        dir_idx = 0
+        dir_idx = 2  # -X (West)
         leg = 1
         max_legs = 500
         no_move_streak = 0
@@ -300,7 +300,9 @@ class SquareSpiralPlanner:
             elif dir_idx == 2:  # -X along top
                 if bx_min < cx - 1.0:
                     nx = bx_min
-                by_max -= spacing
+                # First leg only covers left half [sx_min .. start_cx]; keep by_max so right half is swept after +Y
+                if leg > 1:
+                    by_max -= spacing
             elif dir_idx == 3:  # -Y along left
                 if by_min < cy - 1.0:
                     ny = by_min

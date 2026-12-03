@@ -271,9 +271,12 @@ def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path, use_known_start_pose
     )
     assert ("36h11", 1) in [k for k in expected_keys]
     assert len(coord.waypoints) >= 20
-    sx_min, _, sy_min, _ = coord.planner.safe_center_bounds_cm()
-    assert abs(coord.waypoints[1].center_x_cm - sx_min) < 1e-3 and abs(coord.waypoints[1].center_y_cm - sy_min) < 1e-3, (
-        f"Expected WP 1 at bottom-left ({sx_min:.2f}, {sy_min:.2f}), got ({coord.waypoints[1].center_x_cm:.2f}, {coord.waypoints[1].center_y_cm:.2f})"
+    sx_min, _, _, sy_max = coord.planner.safe_center_bounds_cm()
+    assert abs(coord.waypoints[1].center_x_cm - 150.0) < 1e-3 and abs(coord.waypoints[1].center_y_cm - sy_max) < 1e-3, (
+        f"Expected WP 1 at top-edge center (150.00, {sy_max:.2f}), got ({coord.waypoints[1].center_x_cm:.2f}, {coord.waypoints[1].center_y_cm:.2f})"
+    )
+    assert abs(coord.waypoints[2].center_x_cm - sx_min) < 1e-3 and abs(coord.waypoints[2].center_y_cm - sy_max) < 1e-3, (
+        f"Expected WP 2 at top-left ({sx_min:.2f}, {sy_max:.2f}), got ({coord.waypoints[2].center_x_cm:.2f}, {coord.waypoints[2].center_y_cm:.2f})"
     )
     assert coord.tracker.sweep_zone_coverage_percentage >= 85.0, (
         f"Low sweep zone coverage: {coord.tracker.sweep_zone_coverage_percentage}"
@@ -472,13 +475,19 @@ def check_rotate_until_tag_recovery():
     d_lost = coord.step(t_cur + 1.5)
     assert d_lost.action == "RECOVER" and coord.state == HW5State.LOCALIZATION_RECOVERY
 
-    # 3. Recover at bottom-left corner slightly below y=20cm virtual buffer and confirm it drives WP 2 (not skip to WP 3)
+    # 3. Recover near edge slightly outside y=20cm virtual buffer and confirm it still drives along perimeter WP
+    safe_along_bottom = coord.boundary_monitor.safe_forward_distance_cm(
+        43.87, 25.77, math.radians(1.14), 40.0, margin_cm=cov_cfg.hard_wall_margin_cm
+    )
+    assert safe_along_bottom >= 39.0, f"Expected full perimeter drive step inside soft buffer, got {safe_along_bottom}"
+    # Also confirm WP 2 (top-left along top edge) executes DRIVE from top-center
+    _, _, _, sy_max = coord.planner.safe_center_bounds_cm()
     coord.current_wp_idx = 2
-    coord.update_slam_state(0.4387, 0.2577, math.radians(1.14), 0.04, 0.03, True, True, 12, vis + 1, t_cur + 2.0)
+    coord.update_slam_state(1.50 - 0.095, sy_max / 100.0, math.pi, 0.04, 0.03, True, True, 12, vis + 1, t_cur + 2.0)
     assert coord.step(t_cur + 2.1).action == "WAIT"  # leaves LOCALIZATION_RECOVERY
     d_wp2 = coord.step(t_cur + 2.2)
     assert d_wp2.action == "DRIVE" and coord.current_wp_idx == 2, (
-        f"Expected DRIVE along bottom edge WP 2, got {d_wp2.action} at WP {coord.current_wp_idx}"
+        f"Expected DRIVE along top edge WP 2, got {d_wp2.action} at WP {coord.current_wp_idx}"
     )
     print("[PASS] Rotate-in-place tag recovery & HW4-safe motion parameters verified.")
 
