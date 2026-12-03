@@ -1,17 +1,17 @@
 {
   "final_state": "COMPLETED",
-  "reason": "Sweep zone coverage target reached: 85.5% >= 85.0% (workspace=64.4%, reachable=89.8%)",
-  "coverage_pct": 64.39,
-  "reachable_coverage_pct": 89.84,
-  "sweep_zone_coverage_pct": 85.5,
-  "spiral_end_coverage_pct": 64.39,
-  "spiral_end_reachable_pct": 89.84,
+  "reason": "Reachable coverage target reached: 95.2% >= 95.0% (sweep_zone=90.6%, workspace=68.1%)",
+  "coverage_pct": 68.06,
+  "reachable_coverage_pct": 95.16,
+  "sweep_zone_coverage_pct": 90.61,
+  "spiral_end_coverage_pct": 68.06,
+  "spiral_end_reachable_pct": 95.16,
   "cleanup_targets_visited": 0,
-  "covered_cells": 2318,
+  "covered_cells": 2450,
   "total_cells": 3600,
   "observed_landmarks": 12,
-  "recovery_attempts": 35,
-  "boundary_clamps": 6,
+  "recovery_attempts": 23,
+  "boundary_clamps": 3,
   "guarantee_analysis": {
     "config": {
       "workspace_width_cm": 300.0,
@@ -27,7 +27,7 @@
       "boundary_buffer_cm": 20.0,
       "hard_wall_margin_cm": 20.0,
       "cell_size_cm": 5.0,
-      "completion_threshold_pct": 85.0,
+      "completion_threshold_pct": 95.0,
       "stop_on_coverage_threshold": true,
       "cleanup_enabled": true,
       "cleanup_target_reachable_pct": 97.0,
@@ -48,9 +48,9 @@
       "Virtual boundary margin (32.42 cm for center) prevents wall collisions during 90/360 deg turns, leaving an outer 24.42 cm perimeter strip unvisited.",
       "Interior pass-to-pass spacing s=12.0 cm < effective width 16.0 cm guarantees 100% interior coverage whenever cross-track pose/tracking error <= 2.00 cm."
     ],
-    "empirical_total_coverage_pct": 64.39,
-    "empirical_reachable_coverage_pct": 89.84,
-    "empirical_sweep_zone_coverage_pct": 85.5,
-    "uncovered_reachable_cells": 254
+    "empirical_total_coverage_pct": 68.06,
+    "empirical_reachable_coverage_pct": 95.16,
+    "empirical_sweep_zone_coverage_pct": 90.61,
+    "uncovered_reachable_cells": 121
   }
 }
