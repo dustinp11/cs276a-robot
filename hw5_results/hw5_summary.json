@@ -1,17 +1,17 @@
 {
-  "final_state": "LOCALIZATION_RECOVERY",
-  "reason": "",
-  "coverage_pct": 3.64,
-  "reachable_coverage_pct": 5.24,
-  "sweep_zone_coverage_pct": 4.84,
-  "spiral_end_coverage_pct": null,
-  "spiral_end_reachable_pct": null,
+  "final_state": "COMPLETED",
+  "reason": "Sweep zone coverage target reached: 85.5% >= 85.0% (workspace=64.4%, reachable=89.8%)",
+  "coverage_pct": 64.39,
+  "reachable_coverage_pct": 89.84,
+  "sweep_zone_coverage_pct": 85.5,
+  "spiral_end_coverage_pct": 64.39,
+  "spiral_end_reachable_pct": 89.84,
   "cleanup_targets_visited": 0,
-  "covered_cells": 131,
+  "covered_cells": 2318,
   "total_cells": 3600,
   "observed_landmarks": 12,
-  "recovery_attempts": 6,
-  "boundary_clamps": 0,
+  "recovery_attempts": 35,
+  "boundary_clamps": 6,
   "guarantee_analysis": {
     "config": {
       "workspace_width_cm": 300.0,
@@ -40,17 +40,17 @@
     "outer_boundary_strip_cm": 24.41974234837422,
     "theoretical_max_reachable_coverage_pct": 70.09,
     "gap_free_cross_track_error_bound_cm": 2.0,
-    "planned_waypoints_count": 43,
-    "planned_path_length_cm": 5247.9,
+    "planned_waypoints_count": 44,
+    "planned_path_length_cm": 5316.7,
     "assumptions": [
       "Workspace is rectangular (300.0 x 300.0 cm) with no unmapped interior obstacles.",
       "Robot footprint is 16.0 x 19.0 cm with camera 9.5 cm ahead of center.",
       "Virtual boundary margin (32.42 cm for center) prevents wall collisions during 90/360 deg turns, leaving an outer 24.42 cm perimeter strip unvisited.",
       "Interior pass-to-pass spacing s=12.0 cm < effective width 16.0 cm guarantees 100% interior coverage whenever cross-track pose/tracking error <= 2.00 cm."
     ],
-    "empirical_total_coverage_pct": 3.64,
-    "empirical_reachable_coverage_pct": 5.24,
-    "empirical_sweep_zone_coverage_pct": 4.84,
-    "uncovered_reachable_cells": 2369
+    "empirical_total_coverage_pct": 64.39,
+    "empirical_reachable_coverage_pct": 89.84,
+    "empirical_sweep_zone_coverage_pct": 85.5,
+    "uncovered_reachable_cells": 254
   }
 }
