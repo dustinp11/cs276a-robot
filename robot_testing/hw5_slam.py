@@ -7,8 +7,7 @@ Combines:
 
 Key design guarantees:
 1. Single authoritative robot pose estimate from EKF-SLAM.
-2. Landmarks keyed by (normalized_family, tag_id) so 36h11 and 41h12 tags
-   with overlapping IDs never collide.
+2. Landmarks keyed by (normalized_family, tag_id) for 36h11 AprilTag tracking.
 3. Supports both:
    - surveyed=false (placeholder config): starts at configured workspace center
      and dynamically discovers/refines landmarks with EKF-SLAM.
@@ -582,16 +581,8 @@ class HW5SlamNode(Node):
         return str(candidates[0])
 
     def _lookup_tag_tf(self, norm_family: str, tag_id: int, cam_frame: str, stamp_ns: int) -> Optional[np.ndarray]:
-        """Lookup camera->tag TF strictly prioritizing the matching AprilTag family."""
-        if norm_family == "41h12":
-            frame_candidates = [
-                f"Standard41h12:{tag_id}",
-                f"tagStandard41h12:{tag_id}",
-                f"41h12:{tag_id}",
-                f"tag41h12:{tag_id}",
-                f"tag_41h12_{tag_id}",
-            ]
-        elif norm_family == "36h11":
+        """Lookup camera->tag TF strictly prioritizing the matching 36h11 AprilTag family."""
+        if norm_family == "36h11":
             frame_candidates = [
                 f"36h11:{tag_id}",
                 f"tag36h11:{tag_id}",
@@ -745,10 +736,7 @@ class HW5SlamNode(Node):
             m.scale.x = m.scale.y = 0.14
             m.scale.z = 0.20
             m.color.a = 0.9
-            if lm["family"] == "36h11":
-                m.color.r, m.color.g, m.color.b = 0.1, 0.75, 0.2
-            else:
-                m.color.r, m.color.g, m.color.b = 0.95, 0.55, 0.1
+            m.color.r, m.color.g, m.color.b = 0.1, 0.75, 0.2
             arr.markers.append(m)
         self.landmarks_pub.publish(arr)
 

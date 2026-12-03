@@ -31,14 +31,15 @@ class CoverageConfig:
     effective_width_cm: float = 16.0
     overlap_cm: float = 4.0
     spacing_cm: float = 0.0  # <= 0 uses (effective_width_cm - overlap_cm)
-    boundary_buffer_cm: float = 9.0
-    hard_wall_margin_cm: float = 5.0
+    boundary_buffer_cm: float = 20.0
+    hard_wall_margin_cm: float = 20.0
     cell_size_cm: float = 5.0
-    completion_threshold_pct: float = 82.0
+    completion_threshold_pct: float = 90.0
     stop_on_coverage_threshold: bool = True
     cleanup_enabled: bool = True
     cleanup_target_reachable_pct: float = 97.0
     max_cleanup_targets: int = 15
+    spiral_direction: str = "inward"
 
     @property
     def resolved_spacing_cm(self) -> float:
@@ -138,11 +139,11 @@ class BoundaryMonitor:
         s = math.sin(theta_rad)
 
         # If already inside the safety margin (cur_clear < m), only allow forward motion
-        # that actively moves away from the violated boundary without eroding clearance further.
+        # that moves meaningfully inward away from the violated boundary (not scraping along it).
         if cur_clear < m:
             d_probe = min(4.0, float(desired_dist_cm))
             probe_clear = self.min_wall_clearance_cm(x_cam_cm + d_probe * c, y_cam_cm + d_probe * s, theta_rad)
-            if probe_clear <= cur_clear + 0.05:
+            if probe_clear < cur_clear + max(0.05, 0.35 * d_probe):
                 return 0.0
             best_d = 0.0
             n_steps = 20
@@ -217,6 +218,127 @@ class SquareSpiralPlanner:
         return x_cam_cm - d * math.cos(heading_rad), y_cam_cm - d * math.sin(heading_rad)
 
     def generate(
+        self,
+        start_camera_pose_cm: Optional[Tuple[float, float, float]] = None,
+    ) -> List[SpiralWaypoint]:
+        """Generate square-spiral waypoints in camera-reference coordinates."""
+        if str(self.config.spiral_direction).lower() == "outward":
+            return self._generate_outward(start_camera_pose_cm)
+        return self._generate_inward(start_camera_pose_cm)
+
+    def _generate_inward(
+        self,
+        start_camera_pose_cm: Optional[Tuple[float, float, float]] = None,
+    ) -> List[SpiralWaypoint]:
+        """Start at center, head to bottom-left sweep corner, and spiral inward to center."""
+        sx_min, sx_max, sy_min, sy_max = self.safe_center_bounds_cm()
+        spacing = self.config.resolved_spacing_cm
+
+        if start_camera_pose_cm is not None:
+            scx, scy = self.camera_to_center(*start_camera_pose_cm)
+            start_cx = float(np.clip(scx, sx_min, sx_max))
+            start_cy = float(np.clip(scy, sy_min, sy_max))
+        else:
+            start_cx = float(np.clip(self.config.center_x_cm, sx_min, sx_max))
+            start_cy = float(np.clip(self.config.center_y_cm, sy_min, sy_max))
+
+        cam_x0, cam_y0 = self.center_to_camera(start_cx, start_cy, math.pi / 2.0)
+        waypoints: List[SpiralWaypoint] = [
+            SpiralWaypoint(
+                index=0,
+                x_cm=cam_x0,
+                y_cm=cam_y0,
+                center_x_cm=start_cx,
+                center_y_cm=start_cy,
+                heading_rad=math.pi / 2.0,
+                leg_index=0,
+                description="Spiral Start (Center)",
+            )
+        ]
+
+        # Transit leg: center -> bottom-left corner of safe sweep bounds
+        cx, cy = sx_min, sy_min
+        dx_bl, dy_bl = cx - start_cx, cy - start_cy
+        dist_bl = math.hypot(dx_bl, dy_bl)
+        heading_bl = math.atan2(dy_bl, dx_bl) if dist_bl > 1e-3 else 0.0
+        cam_bl_x, cam_bl_y = self.center_to_camera(cx, cy, heading_bl)
+        waypoints.append(
+            SpiralWaypoint(
+                index=len(waypoints),
+                x_cm=cam_bl_x,
+                y_cm=cam_bl_y,
+                center_x_cm=cx,
+                center_y_cm=cy,
+                heading_rad=heading_bl,
+                leg_index=1,
+                description=f"Transit to Bottom-Left Corner ({dist_bl:.1f} cm)",
+            )
+        )
+
+        # Shrinking bounds for inward CW/CCW spiral starting from bottom-left: +X, +Y, -X, -Y
+        bx_min, bx_max = sx_min, sx_max
+        by_min, by_max = sy_min, sy_max
+        dir_idx = 0
+        leg = 1
+        max_legs = 500
+        no_move_streak = 0
+
+        while leg < max_legs and no_move_streak < 2:
+            _, _, heading, dir_label = self.CARDINAL_DIRS[dir_idx]
+            nx, ny = cx, cy
+            if dir_idx == 0:  # +X along bottom
+                if bx_max > cx + 1.0:
+                    nx = bx_max
+                by_min += spacing
+            elif dir_idx == 1:  # +Y along right
+                if by_max > cy + 1.0:
+                    ny = by_max
+                bx_max -= spacing
+            elif dir_idx == 2:  # -X along top
+                if bx_min < cx - 1.0:
+                    nx = bx_min
+                by_max -= spacing
+            elif dir_idx == 3:  # -Y along left
+                if by_min < cy - 1.0:
+                    ny = by_min
+                bx_min += spacing
+
+            moved = math.hypot(nx - cx, ny - cy)
+            if moved >= 1.0:
+                cam_x, cam_y = self.center_to_camera(nx, ny, heading)
+                if not self.boundary_monitor.is_within_workspace(cam_x, cam_y, heading, margin_cm=0.1):
+                    dx_u = 1.0 if nx > cx else (-1.0 if nx < cx else 0.0)
+                    dy_u = 1.0 if ny > cy else (-1.0 if ny < cy else 0.0)
+                    safe_d = self.boundary_monitor.safe_forward_distance_cm(
+                        *self.center_to_camera(cx, cy, heading), heading, moved, margin_cm=0.5
+                    )
+                    nx = cx + dx_u * safe_d
+                    ny = cy + dy_u * safe_d
+                    cam_x, cam_y = self.center_to_camera(nx, ny, heading)
+
+                waypoints.append(
+                    SpiralWaypoint(
+                        index=len(waypoints),
+                        x_cm=cam_x,
+                        y_cm=cam_y,
+                        center_x_cm=nx,
+                        center_y_cm=ny,
+                        heading_rad=heading,
+                        leg_index=leg + 1,
+                        description=f"Inward Leg {leg} {dir_label} ({moved:.1f} cm)",
+                    )
+                )
+                cx, cy = nx, ny
+                no_move_streak = 0
+            else:
+                no_move_streak += 1
+
+            leg += 1
+            dir_idx = (dir_idx + 1) % 4
+
+        return waypoints
+
+    def _generate_outward(
         self,
         start_camera_pose_cm: Optional[Tuple[float, float, float]] = None,
     ) -> List[SpiralWaypoint]:
@@ -336,6 +458,15 @@ class CoverageTracker:
         self.visit_counts = np.zeros((self.ny, self.nx), dtype=np.int32)
         self.coverage_history: List[Tuple[float, float]] = []
 
+        # Target sweep zone mask (e.g. centered 2.6 x 2.6 m box inside [0, 300] cm walls)
+        sweep_margin = max(0.0, float(config.hard_wall_margin_cm))
+        self.sweep_zone_mask = (
+            (self.grid_x >= sweep_margin)
+            & (self.grid_x <= config.workspace_width_cm - sweep_margin)
+            & (self.grid_y >= sweep_margin)
+            & (self.grid_y <= config.workspace_height_cm - sweep_margin)
+        )
+
         # Reachable cell mask given virtual boundary margin
         margin = config.center_boundary_margin_cm - (config.robot_width_cm / 2.0)
         self.reachable_mask = (
@@ -414,6 +545,18 @@ class CoverageTracker:
     def reachable_coverage_percentage(self) -> float:
         return 100.0 * self.covered_reachable_cells / max(1, self.reachable_cells)
 
+    @property
+    def sweep_zone_cells(self) -> int:
+        return int(np.count_nonzero(self.sweep_zone_mask))
+
+    @property
+    def covered_sweep_zone_cells(self) -> int:
+        return int(np.count_nonzero(self.covered & self.sweep_zone_mask))
+
+    @property
+    def sweep_zone_coverage_percentage(self) -> float:
+        return 100.0 * self.covered_sweep_zone_cells / max(1, self.sweep_zone_cells)
+
     def uncovered_interior_cells(self) -> int:
         return int(np.count_nonzero((~self.covered) & self.reachable_mask))
 
@@ -468,6 +611,7 @@ class CoverageTracker:
         payload = {
             'covered': self.covered.astype(np.uint8),
             'reachable_mask': self.reachable_mask.astype(np.uint8),
+            'sweep_zone_mask': self.sweep_zone_mask.astype(np.uint8),
             'x_centers': self.x_centers,
             'y_centers': self.y_centers,
             'cell_size_cm': np.array([self.cell_size_cm]),
@@ -539,5 +683,6 @@ class CoverageGuaranteeAnalyzer:
         if tracker is not None:
             result['empirical_total_coverage_pct'] = round(tracker.coverage_percentage, 2)
             result['empirical_reachable_coverage_pct'] = round(tracker.reachable_coverage_percentage, 2)
+            result['empirical_sweep_zone_coverage_pct'] = round(tracker.sweep_zone_coverage_percentage, 2)
             result['uncovered_reachable_cells'] = tracker.uncovered_interior_cells()
         return result

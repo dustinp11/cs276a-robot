@@ -7,8 +7,7 @@ Directly adapted from hw3/hw3/slam_vision.py (main branch) for HW5 integration:
   Mahalanobis outlier gating, and dynamic landmark discovery)
 
 Extended minimally for HW5:
-- Supports tuple keys (family, tag_id) so 36h11 and 41h12 tags with overlapping
-  numeric IDs never collide.
+- Supports tuple keys (family, tag_id) for 36h11 AprilTag landmarks.
 - Supports preloading surveyed landmarks and initializing/re-anchoring robot pose
   from HW4 PnP visual localization when surveyed=true.
 - Has zero hard ROS/serial import dependencies so it runs identically in ROS 2

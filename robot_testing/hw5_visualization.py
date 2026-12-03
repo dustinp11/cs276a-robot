@@ -8,7 +8,7 @@ Generates high-resolution plots for HW5 evaluation and homework report:
    - SLAM-estimated landmark positions with uncertainty ellipses
    - Planned square-spiral trajectory
    - Actual SLAM-estimated robot trajectory
-   - Current/final 16x16 cm robot footprint + camera reference point
+   - Current/final 16x19 cm robot footprint + camera reference point
    - Coverage percentage, landmark count, and behavior state summary
 2. hw5_coverage_over_time.png:
    - Coverage percentage and pose uncertainty (sigma_pos) vs time
@@ -169,6 +169,19 @@ def render_hw5_report_plots(
         label=f"Workspace Boundary ({ws_w:.0f} x {ws_h:.0f} cm)",
     ))
 
+    # Inner target sweep boundary (e.g. 2.6 x 2.6 m centered, leaving 0.20 m wall buffer)
+    sweep_margin = float(
+        summary.get("guarantee_analysis", {}).get("config", {}).get("hard_wall_margin_cm", 20.0)
+    )
+    if sweep_margin > 0.0 and (ws_w - 2.0 * sweep_margin) > 0.0 and (ws_h - 2.0 * sweep_margin) > 0.0:
+        sw_w = ws_w - 2.0 * sweep_margin
+        sw_h = ws_h - 2.0 * sweep_margin
+        ax.add_patch(patches.Rectangle(
+            (sweep_margin, sweep_margin), sw_w, sw_h,
+            linewidth=2.2, linestyle="--", edgecolor="#d97706", facecolor="none", zorder=6,
+            label=f"Sweep Boundary ({sw_w/100:.1f}x{sw_h/100:.1f} m)",
+        ))
+
     # Coverage grid (covered vs uncovered)
     if covered is not None and x_centers is not None and y_centers is not None:
         rgb = np.zeros((covered.shape[0], covered.shape[1], 4), dtype=float)
@@ -262,10 +275,19 @@ def render_hw5_report_plots(
     # Status / Metrics banner
     cov_pct = summary.get("coverage_pct", traj["coverage_pct"][-1] if traj["coverage_pct"] else 0.0)
     reach_pct = summary.get("reachable_coverage_pct", traj["reachable_coverage_pct"][-1] if traj["reachable_coverage_pct"] else 0.0)
+    sweep_pct = summary.get("sweep_zone_coverage_pct")
+    if sweep_pct is None and covered is not None and x_centers is not None and y_centers is not None and sweep_margin > 0.0:
+        gx, gy = np.meshgrid(x_centers, y_centers)
+        smask = (
+            (gx >= sweep_margin) & (gx <= ws_w - sweep_margin)
+            & (gy >= sweep_margin) & (gy <= ws_h - sweep_margin)
+        )
+        sweep_pct = 100.0 * float(np.count_nonzero(covered & smask)) / max(1, int(np.count_nonzero(smask)))
     final_state = summary.get("final_state", traj["state"][-1] if traj["state"] else "N/A")
     n_lms = summary.get("observed_landmarks", len(slam_lms))
+    sweep_str = f"Sweep Zone: {sweep_pct:.1f}% | " if sweep_pct is not None else ""
     ax.set_title(
-        f"HW5 SLAM Square-Spiral Coverage | Total: {cov_pct:.1f}% | Reachable: {reach_pct:.1f}% | "
+        f"HW5 SLAM Square-Spiral Coverage | {sweep_str}Total: {cov_pct:.1f}% | Reachable: {reach_pct:.1f}% | "
         f"SLAM Tags: {n_lms} | State: {final_state}",
         fontsize=12, fontweight="bold", pad=12,
     )
@@ -276,7 +298,7 @@ def render_hw5_report_plots(
 
     map_plot_path = out_dir / "hw5_coverage_visualization.png"
     fig.tight_layout()
-    fig.savefig(map_plot_path, dpi=150)
+    fig.savefig(map_plot_path, dpi=150, bbox_inches="tight")
     if interactive:
         plt.pause(0.05)
     else:

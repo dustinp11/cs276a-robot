@@ -47,7 +47,7 @@ def generate_launch_description():
         description="Calibrated motor power for in-place turns (0.0 to 0.5)",
     )
 
-    # Optional integrated sensor launch (camera + 36h11 & Standard41h12 AprilTag detectors)
+    # Optional integrated sensor launch (camera + 36h11 AprilTag detector)
     camera_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             PathJoinSubstitution([FindPackageShare("robot_vision_camera"), "launch", "robot_vision_camera.launch.py"])

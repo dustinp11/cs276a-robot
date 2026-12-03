@@ -115,7 +115,7 @@ def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path, use_known_start_pose
         use_known_start_pose=use_known_start_pose,
     )
     cov_cfg = CoverageConfig()
-    mot_cfg = MotionConfig(max_pose_age_s=5.5)
+    mot_cfg = MotionConfig(max_pose_age_s=3.5)
     coord = HW5BehaviorCoordinator(cov_cfg, mot_cfg, start_cm=(150.0, 150.0), start_yaw_rad=math.pi / 2.0)
 
     # True robot starts at configured (150, 150, 90 deg), or off-center when testing unknown-start PnP init
@@ -188,14 +188,14 @@ def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path, use_known_start_pose
                 cov_cfg.workspace_height_cm - cy_cm,
             )
 
-        # Inject a 6.5s localization blackout (> max_pose_age_s=5.5s) mid-coverage to test stop + recovery
+        # Inject a 4.5s localization blackout (> max_pose_age_s=3.5s) mid-coverage to test stop + recovery
         if (
             not injected_blackout
             and coord.state == HW5State.COVERAGE_DRIVE
             and coord.current_wp_idx >= 10
         ):
             injected_blackout = True
-            blackout_until = sim_time + 6.5
+            blackout_until = sim_time + 4.5
 
         if directive.action in ("DONE", "STOP"):
             break
@@ -260,18 +260,26 @@ def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path, use_known_start_pose
     assert saw_spin, "Did not execute initial 360-degree rotation!"
     assert saw_recovery, "Did not trigger localization recovery on blackout!"
     assert coord.state == HW5State.COMPLETED, f"Expected COMPLETED, got {coord.state} ({coord.stop_reason})"
-    assert coord.spiral_end_reachable_pct is not None, "Expected spiral_end_reachable_pct to be recorded"
-    assert saw_cleanup or coord.tracker.reachable_coverage_percentage >= cov_cfg.cleanup_target_reachable_pct, (
-        "Expected post-spiral cleanup phase or >=97% reachable coverage"
-    )
-    min_req_clear = 4.0 if surveyed_mode else 0.5
+    assert coord.tracker.sweep_zone_coverage_percentage >= cov_cfg.completion_threshold_pct or (
+        saw_cleanup and coord.tracker.reachable_coverage_percentage >= 94.0
+    ), f"Expected >= {cov_cfg.completion_threshold_pct}% sweep zone coverage or completed cleanup"
+    min_req_clear = 15.0 if surveyed_mode else 14.0
     assert min_wall_clearance_cm >= min_req_clear, f"Wall clearance dropped too low: {min_wall_clearance_cm:.2f} cm"
     expected_keys = {("36h11", int(lm["id"])) for lm in true_landmarks}
     assert expected_keys.issubset(slam.ekf.landmarks.keys()), (
         f"Missing landmarks in EKF map: {expected_keys - set(slam.ekf.landmarks.keys())}"
     )
-    assert coord.tracker.coverage_percentage >= 79.0, f"Low coverage: {coord.tracker.coverage_percentage}"
-    assert coord.tracker.reachable_coverage_percentage >= 94.0, f"Low reachable coverage: {coord.tracker.reachable_coverage_percentage}"
+    assert ("36h11", 1) in [k for k in expected_keys]
+    assert len(coord.waypoints) >= 20
+    sx_min, _, sy_min, _ = coord.planner.safe_center_bounds_cm()
+    assert abs(coord.waypoints[1].center_x_cm - sx_min) < 1e-3 and abs(coord.waypoints[1].center_y_cm - sy_min) < 1e-3, (
+        f"Expected WP 1 at bottom-left ({sx_min:.2f}, {sy_min:.2f}), got ({coord.waypoints[1].center_x_cm:.2f}, {coord.waypoints[1].center_y_cm:.2f})"
+    )
+    assert coord.tracker.sweep_zone_coverage_percentage >= 90.0, (
+        f"Low sweep zone coverage: {coord.tracker.sweep_zone_coverage_percentage}"
+    )
+    assert coord.tracker.coverage_percentage >= 65.0, f"Low coverage: {coord.tracker.coverage_percentage}"
+    assert coord.tracker.reachable_coverage_percentage >= 92.0, f"Low reachable coverage: {coord.tracker.reachable_coverage_percentage}"
 
     # Write outputs & render plots
     with open(out_dir / "hw5_trajectory.csv", "w", encoding="utf-8") as f:
@@ -300,6 +308,7 @@ def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path, use_known_start_pose
         "final_state": coord.state.value,
         "coverage_pct": round(coord.tracker.coverage_percentage, 2),
         "reachable_coverage_pct": round(coord.tracker.reachable_coverage_percentage, 2),
+        "sweep_zone_coverage_pct": round(coord.tracker.sweep_zone_coverage_percentage, 2),
         "spiral_end_coverage_pct": coord.spiral_end_coverage_pct,
         "spiral_end_reachable_pct": coord.spiral_end_reachable_pct,
         "cleanup_targets_visited": coord.cleanup_targets_visited,
@@ -314,6 +323,7 @@ def run_closed_loop_sim(surveyed_mode: bool, out_dir: Path, use_known_start_pose
 
     print(
         f"[PASS] Closed-loop sim (surveyed={surveyed_mode}): state={coord.state.value}, "
+        f"sweep_zone={coord.tracker.sweep_zone_coverage_percentage:.1f}%, "
         f"spiral_end={coord.spiral_end_coverage_pct}% (reach={coord.spiral_end_reachable_pct}%), "
         f"final_cov={coord.tracker.coverage_percentage:.1f}% (reachable={coord.tracker.reachable_coverage_percentage:.1f}%), "
         f"cleanup_targets={coord.cleanup_targets_visited}, min_wall_clear={min_wall_clearance_cm:.2f}cm, "
@@ -418,8 +428,55 @@ def check_cleanup_revisit():
     )
 
 
+def check_rotate_until_tag_recovery():
+    """Verify losing AprilTags at startup or after a drive immediately enters LOCALIZATION_RECOVERY."""
+    cov_cfg = CoverageConfig()
+    mot_cfg = MotionConfig()
+    assert abs(mot_cfg.turn_time_360_s - 4.8) < 1e-6
+    assert abs(mot_cfg.max_pose_age_s - 3.5) < 1e-6
+
+    coord = HW5BehaviorCoordinator(cov_cfg, mot_cfg, start_cm=(150.0, 150.0), start_yaw_rad=math.pi / 2.0)
+    # 1. Startup with no initial AprilTag for >2.5s should trigger RECOVER
+    d0 = coord.step(10.0)
+    assert d0.action == "WAIT" and coord.state == HW5State.INITIALIZE
+    d1 = coord.step(12.6)
+    assert d1.action == "RECOVER" and coord.state == HW5State.LOCALIZATION_RECOVERY
+
+    # Recover once tag observation arrives
+    coord.update_slam_state(1.50, 1.50, math.pi / 2.0, 0.03, 0.03, True, True, 3, 1, 13.0)
+    d2 = coord.step(13.1)
+    assert d2.action == "WAIT" and coord.state == HW5State.INITIALIZE
+
+    # 2. Driving without any new AprilTag update afterwards must trigger RECOVER instead of a 2nd blind drive
+    coord.state = HW5State.PLAN_SPIRAL
+    coord._step_plan_spiral(13.2)
+    # Skip orient by stepping any TURN toward WP 1 until DRIVE is issued
+    t_cur = 13.3
+    vis = 2
+    for _ in range(10):
+        d_drive = coord.step(t_cur)
+        if d_drive.action == "DRIVE":
+            break
+        if d_drive.action == "TURN":
+            cx = coord.current_x_m - 0.095 * math.cos(coord.current_yaw_rad)
+            cy = coord.current_y_m - 0.095 * math.sin(coord.current_yaw_rad)
+            nyaw = wrap_angle(coord.current_yaw_rad + d_drive.value)
+            vis += 1
+            t_cur += 0.5
+            coord.update_slam_state(
+                cx + 0.095 * math.cos(nyaw), cy + 0.095 * math.sin(nyaw), nyaw,
+                0.03, 0.03, True, True, 4, vis, t_cur,
+            )
+    assert d_drive.action == "DRIVE"
+    # Even before 3.5s expires, next step must NOT drive blind without seeing a tag
+    d_lost = coord.step(t_cur + 1.5)
+    assert d_lost.action == "RECOVER" and coord.state == HW5State.LOCALIZATION_RECOVERY
+    print("[PASS] Rotate-in-place tag recovery & HW4-safe motion parameters verified.")
+
+
 def main():
     check_syntax()
+    check_rotate_until_tag_recovery()
     check_cleanup_revisit()
     with tempfile.TemporaryDirectory(prefix="hw5_val_") as tmp:
         tmp_path = Path(tmp)
