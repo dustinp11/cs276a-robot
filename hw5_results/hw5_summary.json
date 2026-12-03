@@ -1,17 +1,17 @@
 {
-  "final_state": "COVERAGE_DRIVE",
+  "final_state": "LOCALIZATION_RECOVERY",
   "reason": "",
-  "coverage_pct": 8.25,
-  "reachable_coverage_pct": 10.4,
-  "sweep_zone_coverage_pct": 10.91,
+  "coverage_pct": 3.64,
+  "reachable_coverage_pct": 5.24,
+  "sweep_zone_coverage_pct": 4.84,
   "spiral_end_coverage_pct": null,
   "spiral_end_reachable_pct": null,
   "cleanup_targets_visited": 0,
-  "covered_cells": 297,
+  "covered_cells": 131,
   "total_cells": 3600,
   "observed_landmarks": 12,
-  "recovery_attempts": 1,
-  "boundary_clamps": 5,
+  "recovery_attempts": 6,
+  "boundary_clamps": 0,
   "guarantee_analysis": {
     "config": {
       "workspace_width_cm": 300.0,
@@ -27,7 +27,7 @@
       "boundary_buffer_cm": 20.0,
       "hard_wall_margin_cm": 20.0,
       "cell_size_cm": 5.0,
-      "completion_threshold_pct": 90.0,
+      "completion_threshold_pct": 85.0,
       "stop_on_coverage_threshold": true,
       "cleanup_enabled": true,
       "cleanup_target_reachable_pct": 97.0,
@@ -48,9 +48,9 @@
       "Virtual boundary margin (32.42 cm for center) prevents wall collisions during 90/360 deg turns, leaving an outer 24.42 cm perimeter strip unvisited.",
       "Interior pass-to-pass spacing s=12.0 cm < effective width 16.0 cm guarantees 100% interior coverage whenever cross-track pose/tracking error <= 2.00 cm."
     ],
-    "empirical_total_coverage_pct": 8.25,
-    "empirical_reachable_coverage_pct": 10.4,
-    "empirical_sweep_zone_coverage_pct": 10.91,
-    "uncovered_reachable_cells": 2240
+    "empirical_total_coverage_pct": 3.64,
+    "empirical_reachable_coverage_pct": 5.24,
+    "empirical_sweep_zone_coverage_pct": 4.84,
+    "uncovered_reachable_cells": 2369
   }
 }
