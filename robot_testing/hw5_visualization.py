@@ -94,6 +94,7 @@ def render_hw5_report_plots(
     output_dir: str = "hw5_results",
     landmarks_config_path: Optional[str] = None,
     interactive: bool = False,
+    prior_dir: Optional[str] = None,
 ) -> Tuple[Path, Path]:
     _configure_matplotlib(interactive)
     import matplotlib.patches as patches
@@ -182,14 +183,30 @@ def render_hw5_report_plots(
             label=f"Sweep Boundary ({sw_w/100:.1f}x{sw_h/100:.1f} m)",
         ))
 
-    # Coverage grid (covered vs uncovered)
+    # Coverage grid (covered vs uncovered, optionally split into prior vs cover-up fill)
+    prior_covered = None
+    if prior_dir:
+        prior_npz = Path(prior_dir) / "hw5_coverage_grid.npz"
+        if prior_npz.exists() and covered is not None:
+            prior_data = np.load(prior_npz)
+            if "covered" in prior_data and prior_data["covered"].shape == covered.shape:
+                prior_covered = prior_data["covered"].astype(bool)
+
     if covered is not None and x_centers is not None and y_centers is not None:
         rgb = np.zeros((covered.shape[0], covered.shape[1], 4), dtype=float)
-        # Uncovered reachable: subtle warm gray/pink tint; Covered: soft emerald green
+        # Uncovered reachable: subtle warm gray/pink tint
         rgb[~covered] = [0.95, 0.88, 0.88, 0.55]
         if reachable_mask is not None:
             rgb[(~covered) & (~reachable_mask)] = [0.85, 0.87, 0.90, 0.50]
-        rgb[covered] = [0.20, 0.78, 0.48, 0.45]
+
+        if prior_covered is not None:
+            initial_mask = covered & prior_covered
+            fill_mask = covered & (~prior_covered)
+            rgb[initial_mask] = [0.20, 0.78, 0.48, 0.42]
+            rgb[fill_mask] = [0.98, 0.75, 0.14, 0.75]
+        else:
+            rgb[covered] = [0.20, 0.78, 0.48, 0.45]
+
         ax.imshow(
             rgb,
             origin="lower",
@@ -198,7 +215,11 @@ def render_hw5_report_plots(
             zorder=2,
         )
         # Legend proxy handles
-        ax.fill([], [], facecolor=(0.20, 0.78, 0.48, 0.55), edgecolor="none", label="Covered Region")
+        if prior_covered is not None:
+            ax.fill([], [], facecolor=(0.20, 0.78, 0.48, 0.55), edgecolor="none", label="Initially Covered (hw5_results)")
+            ax.fill([], [], facecolor=(0.98, 0.75, 0.14, 0.85), edgecolor="none", label="Filled In by Cover-Up")
+        else:
+            ax.fill([], [], facecolor=(0.20, 0.78, 0.48, 0.55), edgecolor="none", label="Covered Region")
         ax.fill([], [], facecolor=(0.95, 0.88, 0.88, 0.75), edgecolor="none", label="Uncovered Region")
 
     # Planned square-spiral trajectory (robot geometric center is axis-aligned; camera swings 9.5 cm on turns)
@@ -272,23 +293,8 @@ def render_hw5_report_plots(
             fontsize=7.5, fontweight="bold", color="#9a3412", zorder=13,
         )
 
-    # Status / Metrics banner
-    cov_pct = summary.get("coverage_pct", traj["coverage_pct"][-1] if traj["coverage_pct"] else 0.0)
-    reach_pct = summary.get("reachable_coverage_pct", traj["reachable_coverage_pct"][-1] if traj["reachable_coverage_pct"] else 0.0)
-    sweep_pct = summary.get("sweep_zone_coverage_pct")
-    if sweep_pct is None and covered is not None and x_centers is not None and y_centers is not None and sweep_margin > 0.0:
-        gx, gy = np.meshgrid(x_centers, y_centers)
-        smask = (
-            (gx >= sweep_margin) & (gx <= ws_w - sweep_margin)
-            & (gy >= sweep_margin) & (gy <= ws_h - sweep_margin)
-        )
-        sweep_pct = 100.0 * float(np.count_nonzero(covered & smask)) / max(1, int(np.count_nonzero(smask)))
-    final_state = summary.get("final_state", traj["state"][-1] if traj["state"] else "N/A")
-    n_lms = summary.get("observed_landmarks", len(slam_lms))
-    sweep_str = f"Sweep Zone: {sweep_pct:.1f}% | " if sweep_pct is not None else ""
     ax.set_title(
-        f"HW5 SLAM Square-Spiral Coverage | {sweep_str}Total: {cov_pct:.1f}% | Reachable: {reach_pct:.1f}% | "
-        f"SLAM Tags: {n_lms} | State: {final_state}",
+        "HW5 SLAM Square-Spiral Coverage",
         fontsize=12, fontweight="bold", pad=12,
     )
     ax.set_xlabel("X (cm)")
@@ -345,19 +351,30 @@ def main(args=None):
     parser = argparse.ArgumentParser(description="HW5 Coverage & Trajectory Visualizer")
     parser.add_argument("--output-dir", default="hw5_results", help="Directory containing HW5 run outputs")
     parser.add_argument("--landmarks-config", default=None, help="Path to hw5_landmarks.json")
+    parser.add_argument("--prior-dir", default=None, help="Optional prior run directory to highlight initial vs cover-up cells")
     parser.add_argument("--watch", action="store_true", help="Continuously refresh plots while robot runs")
     parser.add_argument("--interval", type=float, default=2.0, help="Refresh interval seconds in --watch mode")
     parsed, _ = parser.parse_known_args(args=args)
 
     if not parsed.watch:
-        map_p, time_p = render_hw5_report_plots(parsed.output_dir, parsed.landmarks_config, interactive=False)
+        map_p, time_p = render_hw5_report_plots(
+            parsed.output_dir,
+            parsed.landmarks_config,
+            interactive=False,
+            prior_dir=parsed.prior_dir,
+        )
         print(f"Saved HW5 plots:\n  {map_p}\n  {time_p}")
         return
 
     print(f"Watching {parsed.output_dir} every {parsed.interval:.1f}s (Ctrl-C to stop)...")
     try:
         while True:
-            render_hw5_report_plots(parsed.output_dir, parsed.landmarks_config, interactive=False)
+            render_hw5_report_plots(
+                parsed.output_dir,
+                parsed.landmarks_config,
+                interactive=False,
+                prior_dir=parsed.prior_dir,
+            )
             time.sleep(parsed.interval)
     except KeyboardInterrupt:
         print("Stopped watching.")

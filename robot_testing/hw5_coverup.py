@@ -122,6 +122,7 @@ class HW5CoverupNode(HW5ControlNode):
 
     def _before_mission_start(self):
         prior_dir = str(self.get_parameter("prior_dir").value)
+        self._prior_dir_for_plots = prior_dir
         if self.output_dir.resolve() == Path(prior_dir).resolve():
             raise ValueError(
                 f"Cover-up output_dir ({self.output_dir}) must differ from prior_dir ({prior_dir}) "

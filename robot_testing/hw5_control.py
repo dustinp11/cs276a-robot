@@ -1384,11 +1384,13 @@ class HW5ControlNode(Node):
         self.record_telemetry_tick()
         self._save_grid_and_summary()
 
+        prior_dir = getattr(self, "_prior_dir_for_plots", None)
         try:
             from robot_testing.hw5_visualization import render_hw5_report_plots
             render_hw5_report_plots(
                 output_dir=str(self.output_dir),
                 landmarks_config_path=self.landmarks_file,
+                prior_dir=prior_dir,
             )
             self.get_logger().info(f"Saved HW5 results and plots in {self.output_dir}/")
         except Exception as e:
@@ -1396,13 +1398,16 @@ class HW5ControlNode(Node):
             venv_py = Path(__file__).resolve().parent.parent / ".venv/bin/python"
             if venv_py.exists():
                 import subprocess
+                cmd = [
+                    str(venv_py), "-m", "robot_testing.hw5_visualization",
+                    "--output-dir", str(self.output_dir),
+                    "--landmarks-config", self.landmarks_file,
+                ]
+                if prior_dir:
+                    cmd.extend(["--prior-dir", str(prior_dir)])
                 try:
                     subprocess.run(
-                        [
-                            str(venv_py), "-m", "robot_testing.hw5_visualization",
-                            "--output-dir", str(self.output_dir),
-                            "--landmarks-config", self.landmarks_file,
-                        ],
+                        cmd,
                         check=True,
                         timeout=20,
                     )
